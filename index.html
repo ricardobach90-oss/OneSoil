@@ -482,6 +482,56 @@ function extraccion(cultivo, rindeKgHa, coef) {
   return { N: c.N * t, P2O5: c.P * P_A_P2O5 * t, K2O: c.K * K_A_K2O * t, S: c.S * t };
 }
 function aporte(f) { const d = +f.dosis || 0; return { N: d * (+f.N || 0) / 100, P2O5: d * (+f.P2O5 || 0) / 100, K2O: d * (+f.K2O || 0) / 100, S: d * (+f.S || 0) / 100 }; }
+
+/* ---------- guía de suficiencia según rinde objetivo (orientativa) ---------- */
+// Equivalentes INIA La Estanzuela: 1 ppm N-NO3 = 2,5 kg N; 1 ppm P Bray = 10 kg P2O5 (varía 5-20); 0,1 meq K/100 g = 117 kg K2O. Eficiencia del N: 50%.
+const EQ = { N: 2.5, P: 10, K: 117 }, EF_N = 0.5, S_UMB = { bajo: 6, alto: 10, dosis: 25 };
+const CRIT_DEF = {
+  'Trigo':   { P: 14, K: .34, N: { t: 'bal', kgt: 30 }, pf: 'prov' },
+  'Cebada':  { P: 14, K: .34, N: { t: 'bal', kgt: 27 }, pf: 'prov' },
+  'Canola':  { P: 14, K: .34, N: null, pf: 'prov' },
+  'Avena':   { P: 14, K: .34, N: null, pf: 'prov' },
+  'Soja 1ª': { P: 11, K: .34, N: { t: 'fija' } }, 'Soja 2ª': { P: 11, K: .34, N: { t: 'fija' } },
+  'Maíz 1ª': { P: 15, K: .30, N: { t: 'crit', ppm: 25 } }, 'Maíz 2ª': { P: 15, K: .30, N: { t: 'crit', ppm: 25 } },
+  'Sorgo':   { P: 15, K: .34, N: { t: 'crit', ppm: 25 } },
+  'Girasol': { P: 11, K: .34, N: { t: 'crit', ppm: 11 } }
+};
+// o = { cultivo, rindeObj (kg/ha), suelo (último análisis), fert (fertilizaciones de la campaña), coef }
+function guiaSuf(o) {
+  const cr = CRIT_DEF[o.cultivo] || null, su = o.suelo || null, ext = extraccion(o.cultivo, o.rindeObj, o.coef);
+  const fs = (o.fert || []).filter(f => !su || (f.fecha || '') >= su.fecha), antes = (o.fert || []).length - fs.length;
+  const ap = { N: 0, P2O5: 0, K2O: 0, S: 0 }; fs.forEach(f => { const a = aporte(f); NUTS.forEach(n => ap[n] += a[n]); });
+  const R = {}, t = (o.rindeObj || 0) / 1000;
+  const mk = (n, estado, nec, nota, extra) => Object.assign({ n, estado, nec: nec == null ? null : nec, ap: ap[n], falta: nec == null ? 0 : Math.max(0, nec - ap[n]), nota: nota || '' }, extra || {});
+  // Fósforo
+  if (!cr) R.P2O5 = mk('P2O5', 'nocrit', null, 'Sin criterio cargado para este cultivo.');
+  else if (!su || su.pBray == null) R.P2O5 = mk('P2O5', 'sin', null, 'Falta P Bray en el análisis.');
+  else { const nec = Math.max(0, (cr.P - su.pBray) * EQ.P); R.P2O5 = mk('P2O5', 'ok', nec, `P Bray ${su.pBray} ppm vs crítico ${cr.P}${cr.pf ? ' (provisorio)' : ''}: ${su.pBray >= cr.P ? 'por encima, no se espera respuesta' : `${(cr.P - su.pBray).toFixed(1)} ppm × ${EQ.P} kg P₂O₅`}.`, { soil: su.pBray, crit: cr.P }); }
+  // Potasio
+  if (!cr) R.K2O = mk('K2O', 'nocrit', null, 'Sin criterio cargado para este cultivo.');
+  else if (!su || su.k == null) R.K2O = mk('K2O', 'sin', null, 'Falta K en el análisis.');
+  else { const nec = Math.max(0, (cr.K - su.k) / 0.1 * EQ.K); R.K2O = mk('K2O', 'ok', nec, `K ${su.k} meq/100 g vs crítico ${cr.K}: ${su.k >= cr.K ? 'por encima, no se espera respuesta' : `${((cr.K - su.k) / 0.1).toFixed(2)} × ${EQ.K} kg K₂O`}.`, { soil: su.k, crit: cr.K }); }
+  // Azufre (umbrales de trigo/cebada, 0-15 cm)
+  if (!su || su.s == null) R.S = mk('S', 'sin', null, 'Falta S-SO₄ en el análisis.');
+  else if (su.s < S_UMB.bajo) R.S = mk('S', 'ok', S_UMB.dosis, `S-SO₄ ${su.s} ppm (<${S_UMB.bajo}): la respuesta es frecuente; dosis comunes 20-30 kg S/ha.`, { soil: su.s });
+  else if (su.s <= S_UMB.alto) { const nec = ext ? ext.S : 0; R.S = mk('S', ap.S >= nec ? 'ok' : 'dudoso', nec, `S-SO₄ ${su.s} ppm (${S_UMB.bajo}-${S_UMB.alto}): respuesta incierta; lo prudente es reponer lo que se lleva el cultivo.`, { soil: su.s }); }
+  else R.S = mk('S', 'ok', 0, `S-SO₄ ${su.s} ppm (>${S_UMB.alto}): no se observó respuesta.`, { soil: su.s });
+  // Nitrógeno
+  const N = cr && cr.N;
+  if (!cr || !N) R.N = mk('N', 'nocrit', null, 'Sin criterio de N cargado para este cultivo.');
+  else if (N.t === 'fija') R.N = mk('N', 'na', null, 'La soja fija su propio N: no se fertiliza.');
+  else if (!su || su.no3 == null) R.N = mk('N', 'sin', null, 'Falta N-NO₃ en el análisis.');
+  else if (N.t === 'bal') {
+    const req = t * N.kgt, sueloN = su.no3 * EQ.N, nec = Math.max(0, (req - sueloN) / EF_N), oferta = sueloN + ap.N * EF_N;
+    R.N = mk('N', oferta >= req ? 'ok' : 'falta', nec, `Necesita ${N.kgt} kg N/t × ${t.toFixed(1)} t = ${Math.round(req)} kg; el suelo aporta ${Math.round(sueloN)} (${su.no3} ppm × ${EQ.N}); el fertilizante rinde ${EF_N * 100}%. No cuenta la mineralización de la materia orgánica: puede sobrar.`, { soil: su.no3, req, sueloN });
+    R.N.falta = Math.max(0, (req - oferta) / EF_N);
+  } else {
+    const nec = Math.max(0, (N.ppm - su.no3) * EQ.N / EF_N);
+    R.N = mk('N', 'ok', nec, `N-NO₃ ${su.no3} ppm vs crítico ${N.ppm} (a la siembra): ${su.no3 >= N.ppm ? 'por encima' : `${(N.ppm - su.no3).toFixed(1)} ppm × ${EQ.N} kg N ÷ ${EF_N * 100}%`}. Este criterio no depende del rinde.`, { soil: su.no3, crit: N.ppm });
+  }
+  for (const n of NUTS) { const r = R[n]; if (r.estado === 'ok' && r.falta >= 1) r.estado = 'falta'; if (r.estado === 'falta' && r.falta < 1) r.estado = 'ok'; }
+  return { ext, ap, rows: R, antes, crit: cr };
+}
 function balanceLote(lotId, campanas, fertil, coef) {
   const camps = [...new Set([...campanas.filter(r => r.lotId === lotId).map(r => r.campania), ...fertil.filter(f => f.lotId === lotId && f.campania).map(f => f.campania)])].sort();
   const rows = camps.map(c => {
@@ -872,13 +922,14 @@ function rCamp(c) {
     const l = lot(r.lotId), ha = l ? lotHa(l) : 0, dias = r.fechaSiembra && r.fechaCosecha ? daysBetween(r.fechaSiembra, r.fechaCosecha) : null;
     return `<div class="card click" data-act="editCamp" data-id="${r.id}"><div><b>${esc(lotName(r.lotId))}</b> · ${esc(r.cultivo)} ${esc(r.variedad || '')} <span class="badge">${esc(r.campania)}</span></div>
     <div class="kv">🌱 Siembra ${fmtD(r.fechaSiembra)} · 🌾 Cosecha ${fmtD(r.fechaCosecha)}${dias != null ? ` · ${dias} días` : ''}</div>
+    ${r.rinde == null && r.rindeObj != null ? `<div class="kv">🎯 Objetivo ${Math.round(r.rindeObj)} kg/ha</div>` : ''}
     ${r.rinde != null ? `<div><b>${Math.round(r.rinde)} kg/ha</b> <span class="kv">· ${(r.rinde * ha / 1000).toFixed(1)} t en ${ha.toFixed(1)} ha${r.humedad != null ? ` · ${r.humedad}% hum.` : ''}</span></div>` : ''}
     ${r.notas ? `<div class="kv">${esc(r.notas)}</div>` : ''}</div>`;
   }).join('') : '<p class="muted">Todavía no hay registros. Cargá la siembra cuando la hagas y la cosecha con el rinde al terminar.</p>'}`;
 }
 function campForm(r) {
   const y = new Date().getFullYear(), defC = (new Date().getMonth() >= 3) ? `${y}/${String(y + 1).slice(2)}` : `${y - 1}/${String(y).slice(2)}`;
-  r = r || { lotId: ui.cFlot !== 'all' ? ui.cFlot : ui.lotId || DB.lotes[0].id, campania: ui.cFcamp !== 'all' ? ui.cFcamp : defC, cultivo: 'Trigo' };
+  r = Object.assign({ lotId: ui.cFlot !== 'all' ? ui.cFlot : ui.lotId || DB.lotes[0].id, campania: ui.cFcamp !== 'all' ? ui.cFcamp : defC, cultivo: 'Trigo' }, r || {});
   const camps = [...new Set([...DB.campanas.map(x => x.campania), defC, 'Invierno ' + y])];
   formModal(r.id ? 'Editar registro' : 'Nuevo registro', `
   <label>Lote</label>${lotSelect(r.lotId, 'name="lotId"')}
@@ -887,9 +938,10 @@ function campForm(r) {
   <label>Variedad / híbrido</label><input name="variedad" value="${esc(r.variedad || '')}">
   <div class="g2"><div><label>Fecha de siembra</label><input type="date" name="fechaSiembra" value="${r.fechaSiembra || ''}"></div><div><label>Fecha de cosecha</label><input type="date" name="fechaCosecha" value="${r.fechaCosecha || ''}"></div></div>
   <div class="g2"><div><label>Rinde (kg/ha)</label><input type="number" inputmode="decimal" step="any" name="rinde" value="${r.rinde ?? ''}"></div><div><label>Humedad (%)</label><input type="number" inputmode="decimal" step="any" name="humedad" value="${r.humedad ?? ''}"></div></div>
+  <label>🎯 Rinde al que aspirás (kg/ha) <span class="muted">· para la guía de fertilización, en Suelo</span></label><input type="number" inputmode="decimal" step="any" name="rindeObj" value="${r.rindeObj ?? ''}">
   <label>Observaciones</label><textarea name="notas" rows="2">${esc(r.notas || '')}</textarea>`,
     d => {
-      const o = { id: r.id || uid(), lotId: d.lotId, campania: d.campania.trim(), cultivo: d.cultivo, variedad: d.variedad.trim(), fechaSiembra: d.fechaSiembra || '', fechaCosecha: d.fechaCosecha || '', rinde: num(d.rinde), humedad: num(d.humedad), notas: d.notas.trim() };
+      const o = { id: r.id || uid(), lotId: d.lotId, campania: d.campania.trim(), cultivo: d.cultivo, variedad: d.variedad.trim(), fechaSiembra: d.fechaSiembra || '', fechaCosecha: d.fechaCosecha || '', rinde: num(d.rinde), rindeObj: num(d.rindeObj), humedad: num(d.humedad), notas: d.notas.trim() };
       const i = DB.campanas.findIndex(x => x.id === o.id); if (i >= 0) DB.campanas[i] = o; else DB.campanas.push(o);
       save(); closeModal(); render(); toast('Guardado');
     }, r.id ? `<div class="row"><button type="button" class="btn d" data-act="delCamp" data-id="${r.id}">🗑️ Borrar registro</button></div>` : '');
@@ -980,6 +1032,43 @@ function tsChart(pts, lines, tris, unit) {
   const tk = [t0, (t0 + t1) / 2, t1].map(t => { const d = iso(new Date(t)); return `<text x="${X(t)}" y="${H - 6}" font-size="10" text-anchor="middle" fill="#6b7a6e">${d.slice(5, 7)}/${d.slice(2, 4)}</text>`; }).join('');
   return `<svg viewBox="0 0 ${W} ${H}" width="100%">${g}${tk}</svg>`;
 }
+
+const GP = { N: ['Urea (46% N)', .46], P2O5: ['DAP 18-46-0', .46], K2O: ['cloruro de potasio (60% K₂O)', .60], S: ['sulfato de amonio (24% S)', .24] };
+function guiaCard(id) {
+  const open = DB.campanas.filter(r => r.lotId === id && r.rinde == null).sort((a, b) => (b.fechaSiembra || b.campania || '').localeCompare(a.fechaSiembra || a.campania || ''));
+  if (!open.length) return `<h3>🎯 Guía de suficiencia</h3><div class="card"><span class="muted">Cargá el cultivo actual de este lote (sin rinde todavía) y el rinde al que aspirás: acá te digo si N, P, K y S alcanzan.</span><div class="row"><button class="btn p" data-act="addCampSl">+ Cultivo actual</button></div></div>`;
+  const cur = open.find(r => r.id === ui.sl.camp) || open[0]; ui.sl.camp = cur.id;
+  const soil = DB.suelos.filter(x => x.lotId === id).sort((a, b) => b.fecha.localeCompare(a.fecha))[0];
+  const hist = DB.campanas.filter(r => r.cultivo === cur.cultivo && r.rinde != null && r.id !== cur.id), hl = hist.filter(r => r.lotId === id), hh = hl.length ? hl : hist;
+  const avg = hh.length ? hh.reduce((a, r) => a + r.rinde, 0) / hh.length : null;
+  const nm = { N: 'N', P2O5: 'P₂O₅', K2O: 'K₂O', S: 'S' };
+  let h = `<h3>🎯 Guía de suficiencia · cultivo actual</h3><div class="card">
+  ${open.length > 1 ? `<select data-chg="guiaCamp">${open.map(r => `<option value="${r.id}" ${r.id === cur.id ? 'selected' : ''}>${esc(r.cultivo)} · ${esc(r.campania)}</option>`).join('')}</select>` : `<b>${esc(cur.cultivo)}</b> <span class="badge">${esc(cur.campania)}</span>${cur.fechaSiembra ? ` <span class="kv">· sembrado ${fmtD(cur.fechaSiembra)}</span>` : ''}`}
+  <label>¿A qué rendimiento aspirás? (kg/ha)</label><input type="number" inputmode="decimal" step="any" data-chg="rindeObj" data-id="${cur.id}" value="${cur.rindeObj ?? ''}" placeholder="ej. 4000">
+  ${avg != null && cur.rindeObj == null ? `<div class="row"><button class="btn s" data-act="useObj" data-id="${cur.id}" data-v="${Math.round(avg)}">Usar mi promedio${hl.length ? ' en este lote' : ''}: ${Math.round(avg)} kg/ha (${hh.length} ${hh.length > 1 ? 'campañas' : 'campaña'})</button></div>` : ''}`;
+  if (!(cur.rindeObj > 0)) return h + `<p class="muted">Poné el rinde objetivo y calculo cuánto se lleva el cultivo y qué le falta.</p></div>`;
+  if (!soil) return h + `<p class="muted">Falta un análisis de suelo de este lote: sin eso no puedo decir si alcanza. Cargalo con “+ Análisis de suelo”.</p></div>`;
+  const g = guiaSuf({ cultivo: cur.cultivo, rindeObj: cur.rindeObj, suelo: soil, fert: DB.fertil.filter(f => f.lotId === id && f.campania === cur.campania), coef: coefs() });
+  const edad = daysBetween(soil.fecha, iso(new Date()));
+  const ic = { ok: '✅ Alcanza', falta: '⚠️ Falta', dudoso: '❔ Dudoso', sin: '📋 Sin dato', na: '➖ No aplica', nocrit: '➖ Sin criterio' };
+  h += `<div class="kv">Análisis usado: ${fmtD(soil.fecha)} (${soil.prof || '—'} cm)${edad > 540 ? ' <span class="badge w">tiene más de 18 meses</span>' : ''}${g.antes ? ` · ${g.antes} fertilización(es) anterior(es) al análisis no se cuentan (ya están en el suelo)` : ''}</div>
+  <table><tr><th></th><th>Hay que aplicar</th><th>Aplicaste</th><th>Estado</th></tr>${NUTS.map(n => { const r = g.rows[n]; return `<tr><td><b>${nm[n]}</b></td><td>${r.nec == null ? '—' : fK(r.nec)}</td><td>${fK(r.ap)}</td><td>${ic[r.estado]}${r.estado === 'falta' ? ' ' + fK(r.falta) : ''}</td></tr>`; }).join('')}</table>
+  <div class="kv">kg/ha del nutriente.</div>`;
+  const fl = NUTS.filter(n => g.rows[n].estado === 'falta');
+  if (fl.length) h += `<ul style="margin:6px 0;padding-left:18px">${fl.map(n => `<li>Faltan <b>${fK(g.rows[n].falta)} kg ${nm[n]}/ha</b> ≈ ${fK(g.rows[n].falta / GP[n][1])} kg de ${GP[n][0]}</li>`).join('')}</ul>`;
+  else if (NUTS.every(n => ['ok', 'na', 'nocrit'].includes(g.rows[n].estado))) h += `<p style="color:var(--g)"><b>Con lo aplicado alcanza para ${Math.round(cur.rindeObj)} kg/ha</b> según estos criterios.</p>`;
+  h += `<details><summary class="muted">Cómo se calculó cada nutriente</summary><ul class="muted" style="padding-left:18px">${NUTS.map(n => `<li><b>${nm[n]}:</b> ${esc(g.rows[n].nota)}</li>`).join('')}</ul></details>`;
+  if (g.ext) h += `<h3 style="margin-top:10px">Lo que se lleva el cultivo con ${Math.round(cur.rindeObj)} kg/ha</h3><table><tr><th></th><th>Se lleva</th><th>Aplicaste</th><th>Balance</th></tr>${NUTS.map(n => `<tr><td>${nm[n]}</td><td>${fK(g.ext[n])}</td><td>${fK(g.ap[n])}</td><td>${sgn(g.ap[n] - g.ext[n])}</td></tr>`).join('')}</table>
+  <div class="kv">Balance negativo = el suelo pierde reserva aunque este cultivo no responda. En soja el N lo fija la planta.</div>`;
+  h += `<details><summary class="muted">Criterios y fuentes</summary><div class="muted"><p>Guía orientativa, no reemplaza a un ingeniero agrónomo: usa niveles críticos generales, no de tu suelo en particular.</p><ul style="padding-left:18px">
+  <li><b>P:</b> Bray I crítico, INIA La Estanzuela (cultivos de verano): maíz y sorgo 14-16, soja y girasol 10-12 ppm; 1 ppm = 10 kg P₂O₅ (varía entre 5 y 20). Para trigo, cebada, canola y avena no encontré un valor propio: uso 14 ppm provisorio.</li>
+  <li><b>K:</b> 0,34 meq/100 g, nivel crítico provisorio (Barbazán et al., Agrociencia 15(2), 2011); maíz 0,30 (INIA). 0,1 meq = 117 kg K₂O.</li>
+  <li><b>N trigo y cebada:</b> 30 kg N/t (cebada 10% menos), suelo 2,5 kg N por ppm de N-NO₃, eficiencia 50% (INIA, García Lamothe, 2008). La eficiencia real va de menos de 10% a más de 65%.</li>
+  <li><b>N maíz, sorgo y girasol:</b> N-NO₃ crítico a la siembra 25, 25 y 10-12 ppm (INIA); dosis = déficit × 2,5 ÷ 50%.</li>
+  <li><b>S:</b> S-SO₄ a 0-15 cm: menos de 6 ppm respuesta frecuente, 6-10 incierta, más de 10 sin respuesta; dosis comunes 20-30 kg S/ha (INIA, Revista 24, 2011; datos de trigo y cebada).</li>
+  <li>Canola, avena y pasturas no tienen criterio de N cargado. Pedí el análisis lo más cerca posible de la siembra.</li></ul></div></details></div>`;
+  return h;
+}
 function rSuelo(c) {
   if (!DB.lotes.length) { c.innerHTML = '<h2>Suelo y nutrientes</h2>' + needLot(); return; }
   if (!lot(ui.sl.lotId)) ui.sl.lotId = (ui.lotId && lot(ui.lotId)) ? ui.lotId : DB.lotes[0].id;
@@ -994,6 +1083,7 @@ function rSuelo(c) {
   c.innerHTML = `<h2>Suelo y nutrientes</h2>
   <label>Lote</label>${lotSelect(id, 'data-chg="sueloLot"')}
   <div class="row"><button class="btn p" data-act="addSuelo">+ Análisis de suelo</button><button class="btn p" data-act="addFert">+ Fertilización</button></div>
+  ${guiaCard(id)}
 
   <h3>Evolución en el suelo</h3>
   <div class="seg" style="flex-wrap:wrap">${Object.entries(SUELO_VARS).map(([k, a]) => `<button class="${k === v ? 'on' : ''}" data-act="sueloVar" data-v="${k}">${a[0]}</button>`).join('')}</div>
@@ -1254,7 +1344,8 @@ const ACT = {
   satMode(el) { ui.sat.mode = el.dataset.m; showOverlay(); render(); },
   satRel(el) { ui.sat.rel = el.dataset.r === '1'; showOverlay(); render(); },
   curve: buildCurve,
-  addCamp() { campForm(); }, editCamp(el) { campForm(DB.campanas.find(x => x.id === el.dataset.id)); },
+  addCamp() { campForm(); }, addCampSl() { campForm({ lotId: ui.sl.lotId }); },
+  useObj(el) { const r = DB.campanas.find(x => x.id === el.dataset.id); if (r) { r.rindeObj = +el.dataset.v; save(); render(); } }, editCamp(el) { campForm(DB.campanas.find(x => x.id === el.dataset.id)); },
   delCamp(el) { if (confirm('¿Borrar este registro?')) { DB.campanas = DB.campanas.filter(x => x.id !== el.dataset.id); save(); closeModal(); render(); } },
   rainLoad: loadRain, addRain: rainForm,
   rainQuick(el) {
@@ -1323,7 +1414,9 @@ document.addEventListener('change', e => {
     case 'rainTo': r.to = t.value; render(); break;
     case 'histYears': s.hs.years = +t.value; break; case 'histCloud': s.hs.maxCloud = +t.value; break; case 'histCrop': s.hs.solo = t.checked; break;
     case 'zonasToggle': DB.meta.zonas = t.checked; save(); if (!t.checked && s.mode === 'zones') { s.mode = 'ndvi'; showOverlay(); } render(); break;
-    case 'sueloLot': ui.sl.lotId = t.value; render(); break;
+    case 'sueloLot': ui.sl.lotId = t.value; ui.sl.camp = null; render(); break;
+    case 'guiaCamp': ui.sl.camp = t.value; render(); break;
+    case 'rindeObj': { const r = DB.campanas.find(x => x.id === t.dataset.id); if (r) { r.rindeObj = num(t.value); save(); render(); } break; }
     case 'fertProd': { const pr = PRODUCTOS.find(x => x[0] === t.value), f = $('#mf'); if (pr && f) ['N', 'P2O5', 'K2O', 'S'].forEach((n, i) => { f.elements[n].value = pr[i + 1]; }); break; }
     case 'coefEdit': { const cu = t.dataset.c, n = t.dataset.n; DB.coef = DB.coef || {}; DB.coef[cu] = DB.coef[cu] || {}; DB.coef[cu][n] = +t.value; save(); break; }
     case 'realRain': setReal(r.lotId, t.dataset.d, t.value.trim()); render(); break;
