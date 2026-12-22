@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AgroLotes">
+<meta name="theme-color" content="#1b5e20">
+<title>AgroLotes</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.0/proj4.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/geotiff@2.1.3/dist-browser/geotiff.js"></script>
+<style>
+:root{--g:#2e7d32;--gd:#1b5e20;--bg:#f5f6f2;--card:#fff;--tx:#17231a;--mu:#6b7a6e;--bd:#dfe4dc;--bl:#1565c0;--or:#e65100;--rd:#c62828;--safe:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;font:15px/1.4 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;color:var(--tx);background:var(--bg);overscroll-behavior:none}
+#app{position:fixed;inset:0}
+#map{position:absolute;inset:0 0 calc(56px + var(--safe)) 0;background:#222}
+#tabs{position:absolute;left:0;right:0;bottom:0;height:calc(56px + var(--safe));padding-bottom:var(--safe);display:flex;background:#fff;border-top:1px solid var(--bd);z-index:1200}
+#tabs button{flex:1;border:0;background:none;font:inherit;font-size:11px;color:var(--mu);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
+#tabs button span{font-size:20px;line-height:1}
+#tabs button.on{color:var(--gd);font-weight:600}
+#sheet{position:absolute;left:0;right:0;bottom:calc(56px + var(--safe));background:var(--bg);border-radius:16px 16px 0 0;box-shadow:0 -4px 18px rgba(0,0,0,.25);z-index:1100;display:flex;flex-direction:column;transition:height .2s}
+#sheet.min{height:30px}#sheet.mid{height:48vh}#sheet.max{height:82vh}
+#grab{flex:none;height:30px;display:flex;align-items:center;justify-content:center;cursor:pointer}
+#grab i{width:42px;height:5px;border-radius:3px;background:#c4cbc2}
+#content{flex:1;overflow:auto;padding:2px 14px 18px;-webkit-overflow-scrolling:touch}
+#sheet.min #content{display:none}
+@media(min-width:900px){
+ #sheet{top:0;left:0;right:auto;width:440px;height:auto!important;border-radius:0;bottom:calc(56px + var(--safe))}
+ #sheet.min #content{display:block}
+ #grab{display:none}
+ #map{left:440px}
+ #content{padding-top:14px}
+}
+h2{font-size:17px;margin:6px 0 8px}h3{font-size:14px;margin:14px 0 6px;color:var(--gd)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.btn{border:1px solid var(--bd);background:#fff;border-radius:10px;padding:9px 12px;font:inherit;font-size:14px;color:var(--tx);flex:1;min-width:0}
+.btn.p{background:var(--g);border-color:var(--g);color:#fff;font-weight:600}
+.btn.d{color:var(--rd)}
+.btn.s{flex:none;padding:6px 10px;font-size:13px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px 12px;margin:8px 0}
+.card.sel{border-color:var(--g);box-shadow:0 0 0 2px rgba(46,125,50,.25)}
+.card.click{cursor:pointer}
+.kv{color:var(--mu);font-size:13px}
+.badge{display:inline-block;font-size:12px;padding:1px 8px;border-radius:20px;background:#e8f0e6;color:var(--gd);margin-left:4px}
+.badge.w{background:#fff3e0;color:var(--or)}.badge.r{background:#ffebee;color:var(--rd)}.badge.b{background:#e3f2fd;color:var(--bl)}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+label{display:block;font-size:13px;color:var(--mu);margin:8px 0 3px}
+input,select,textarea{width:100%;font:inherit;font-size:16px;padding:8px 10px;border:1px solid var(--bd);border-radius:9px;background:#fff;color:var(--tx)}
+input[type=range]{padding:0}input[type=checkbox]{width:auto}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0}
+.stat{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:8px;text-align:center}
+.stat b{display:block;font-size:18px}.stat small{color:var(--mu);font-size:11.5px}
+.seg{display:flex;border:1px solid var(--bd);border-radius:10px;overflow:hidden;margin:6px 0}
+.seg button{flex:1;border:0;background:#fff;padding:8px;font:inherit;font-size:13px;color:var(--mu)}
+.seg button.on{background:var(--g);color:#fff}
+.scene{display:flex;justify-content:space-between;align-items:center;padding:9px 10px;border:1px solid var(--bd);border-radius:10px;background:#fff;margin:5px 0;font-size:14px;width:100%;font-family:inherit;color:var(--tx);text-align:left}
+.scene.on{border-color:var(--g);background:#eef6ec}
+.legend{height:12px;border-radius:6px;margin:4px 0 2px}
+.lgl{display:flex;justify-content:space-between;font-size:11.5px;color:var(--mu)}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{font-size:12px;color:var(--mu);text-align:left;font-weight:500;padding:4px 4px}
+td{padding:3px 4px;border-top:1px solid var(--bd)}
+td input{padding:4px 6px;font-size:15px;width:78px;text-align:right}
+tr.fut td{color:var(--bl);background:#f3f8fd}tr.today td{background:#fffbe6}
+.muted{color:var(--mu);font-size:13px}.warn{background:#fff3e0;border:1px solid #ffcc80;border-radius:10px;padding:8px 10px;font-size:13px;margin:8px 0}
+#drawbar{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:1300;display:flex;gap:6px;background:#fff;padding:6px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.3)}
+#drawbar[hidden]{display:none}
+#drawbar button{border:1px solid var(--bd);background:#fff;border-radius:8px;padding:8px 10px;font:inherit;font-size:14px}
+#drawbar button.p{background:var(--g);color:#fff;border-color:var(--g)}
+#maptools{position:absolute;top:10px;right:10px;z-index:1000;display:flex;flex-direction:column;gap:8px}
+#maptools button{width:42px;height:42px;border-radius:10px;border:0;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.35);font-size:19px}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2000;display:flex;align-items:flex-end;justify-content:center}
+#modal[hidden]{display:none}
+#modalbox{background:var(--bg);width:100%;max-width:520px;max-height:90vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(18px + var(--safe))}
+@media(min-width:700px){#modal{align-items:center}#modalbox{border-radius:18px}}
+#toast{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#263238;color:#fff;padding:9px 14px;border-radius:10px;z-index:3000;font-size:14px;max-width:90vw;opacity:0;pointer-events:none;transition:opacity .25s}
+#toast.on{opacity:1}
+.lt{background:rgba(0,0,0,.55);color:#fff;border:0;box-shadow:none;font-size:11px;padding:1px 5px;border-radius:5px}
+.lt:before{display:none}
+.leaflet-container.zlow .lt{display:none}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid #c5d3c3;border-top-color:var(--g);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes sp{to{transform:rotate(360deg)}}
+svg text{font-family:inherit}
+.pr{height:7px;border-radius:4px;background:#e3e8e1;overflow:hidden;margin:6px 0}.pr i{display:block;height:100%;background:var(--g)}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="map"></div>
+  <div id="drawbar" hidden>
+    <button data-act="drawUndo">↩︎ Deshacer</button>
+    <button data-act="drawCancel">Cancelar</button>
+    <button class="p" data-act="drawFinish">Terminar</button>
+  </div>
+  <div id="maptools">
+    <button data-act="baseToggle" title="Mapa base">🗺️</button>
+    <button data-act="locate" title="Mi ubicación">📍</button>
+    <button data-act="fitAll" title="Ver todos los lotes">⤢</button>
+  </div>
+  <section id="sheet" class="mid"><div id="grab" data-act="sheetCycle"><i></i></div><div id="content"></div></section>
+  <nav id="tabs">
+    <button data-tab="lotes"><span>🗺️</span>Lotes</button>
+    <button data-tab="sat"><span>🛰️</span>Satélite</button>
+    <button data-tab="camp"><span>🌱</span>Campaña</button>
+    <button data-tab="rain"><span>🌧️</span>Lluvia</button>
+    <button data-tab="mas"><span>⚙️</span>Más</button>
+  </nav>
+</div>
+<div id="modal" hidden><div id="modalbox"></div></div>
+<div id="toast"></div>
+<input type="file" id="file" multiple hidden>
+
+<!-- ===================== NÚCLEO (lógica pura, probada aparte) ===================== -->
+<script id="core">
+const D2R = Math.PI / 180;
+const iso = d => d.toLocaleDateString('sv-SE');
+const addDays = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return iso(d); };
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+const fmtD = s => s ? s.slice(8, 10) + '/' + s.slice(5, 7) + '/' + s.slice(0, 4) : '—';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
+
+/* ---------- geometría ---------- */
+function areaHa(ring) {
+  const R = 6378137; let s = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [x1, y1] = ring[i], [x2, y2] = ring[(i + 1) % ring.length];
+    s += (x2 - x1) * D2R * (2 + Math.sin(y1 * D2R) + Math.sin(y2 * D2R));
+  }
+  return Math.abs(s * R * R / 2) / 10000;
+}
+function pointInRing(x, y, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+  }
+  return inside;
+}
+function bboxOf(ring) {
+  let a = 1e9, b = 1e9, c = -1e9, d = -1e9;
+  for (const [x, y] of ring) { if (x < a) a = x; if (x > c) c = x; if (y < b) b = y; if (y > d) d = y; }
+  return { minLon: a, minLat: b, maxLon: c, maxLat: d };
+}
+function centroid(ring) { const b = bboxOf(ring); return { lat: (b.minLat + b.maxLat) / 2, lon: (b.minLon + b.maxLon) / 2 }; }
+function ccwClosed(ring) { // anillo GeoJSON cerrado, antihorario
+  let s = 0;
+  for (let i = 0; i < ring.length; i++) { const [x1, y1] = ring[i], [x2, y2] = ring[(i + 1) % ring.length]; s += (x2 - x1) * (y2 + y1); }
+  const r = s > 0 ? ring.slice().reverse() : ring.slice(); // s>0 = horario
+  return [...r, r[0]];
+}
+
+/* ---------- importación ---------- */
+function cleanRing(ring) {
+  ring = ring.filter(a => isFinite(a[0]) && isFinite(a[1]));
+  if (ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
+  return ring;
+}
+function parseKML(text) {
+  const doc = new DOMParser().parseFromString(text, 'text/xml');
+  const out = [];
+  for (const pm of doc.getElementsByTagName('Placemark')) {
+    const nm = pm.getElementsByTagName('name')[0];
+    const name = (nm && nm.textContent.trim()) || 'Lote';
+    const polys = pm.getElementsByTagName('Polygon');
+    let k = 0;
+    for (const p of polys) {
+      const ob = p.getElementsByTagName('outerBoundaryIs')[0];
+      const c = (ob || p).getElementsByTagName('coordinates')[0];
+      if (!c) continue;
+      const ring = cleanRing(c.textContent.trim().split(/\s+/).map(s => s.split(',').map(Number)).filter(a => a.length >= 2).map(a => [a[0], a[1]]));
+      if (ring.length >= 3) out.push({ nombre: polys.length > 1 ? name + ' ' + (++k) : name, ring });
+    }
+  }
+  return out;
+}
+function parseGeoJSON(txt) {
+  const j = JSON.parse(txt), out = [];
+  const feats = j.type === 'FeatureCollection' ? j.features : j.type === 'Feature' ? [j] : [{ type: 'Feature', geometry: j, properties: {} }];
+  for (const f of feats) {
+    const g = f.geometry; if (!g) continue;
+    const nm = (f.properties && (f.properties.name || f.properties.Name || f.properties.nombre)) || 'Lote';
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    polys.forEach((p, i) => { const ring = cleanRing(p[0].map(a => [a[0], a[1]])); if (ring.length >= 3) out.push({ nombre: polys.length > 1 ? nm + ' ' + (i + 1) : nm, ring }); });
+  }
+  return out;
+}
+
+/* ---------- Sentinel-2 vía Earth Search (STAC, sin cuenta) ---------- */
+const STAC = 'https://earth-search.aws.element84.com/v1/search';
+async function searchScenes(ring, from, to, maxCloud) {
+  const body = {
+    collections: ['sentinel-2-l2a'], intersects: { type: 'Polygon', coordinates: [ccwClosed(ring)] },
+    datetime: `${from}T00:00:00Z/${to}T23:59:59Z`, limit: 200,
+    query: { 'eo:cloud_cover': { lt: maxCloud } }, sortby: [{ field: 'properties.datetime', direction: 'desc' }]
+  };
+  const r = await fetch(STAC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error('Búsqueda de imágenes: HTTP ' + r.status);
+  const j = await r.json();
+  return pickScenes(j.features || [], ring);
+}
+function pickScenes(items, ring) {
+  const by = {};
+  for (const it of items) {
+    const d = it.properties.datetime.slice(0, 10);
+    const g = it.geometry; if (!g) continue;
+    const poly = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates[0][0];
+    const cnt = ring.filter(p => pointInRing(p[0], p[1], poly)).length;
+    const cur = { date: d, item: it, cloud: it.properties['eo:cloud_cover'], full: cnt === ring.length, cnt };
+    const o = by[d];
+    if (!o || cur.cnt > o.cnt || (cur.cnt === o.cnt && cur.cloud < o.cloud)) by[d] = cur;
+  }
+  return Object.values(by).sort((a, b) => b.date.localeCompare(a.date));
+}
+const tiffCache = new Map();
+async function getImage(url) {
+  if (tiffCache.has(url)) return tiffCache.get(url);
+  if (tiffCache.size > 80) tiffCache.clear();
+  const p = GeoTIFF.fromUrl(url).then(t => t.getImage());
+  tiffCache.set(url, p);
+  p.catch(() => tiffCache.delete(url));
+  return p;
+}
+async function readWin(img, minX, minY, maxX, maxY, samples = [0]) {
+  const [ox, oy] = img.getOrigin(), [rx, ry] = img.getResolution();
+  let x0 = Math.floor((minX - ox) / rx), x1 = Math.ceil((maxX - ox) / rx);
+  let y0 = Math.floor((maxY - oy) / ry), y1 = Math.ceil((minY - oy) / ry);
+  x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(img.getWidth(), x1); y1 = Math.min(img.getHeight(), y1);
+  if (x1 <= x0 || y1 <= y0) return null;
+  const r = await img.readRasters({ window: [x0, y0, x1, y1], samples });
+  return { bands: Array.from(r), w: x1 - x0, h: y1 - y0, x0, y0, ox, oy, rx, ry };
+}
+function samp(win, b, X, Y) {
+  if (!win) return 0;
+  const c = Math.floor((X - win.ox) / win.rx) - win.x0, r = Math.floor((Y - win.oy) / win.ry) - win.y0;
+  if (c < 0 || r < 0 || c >= win.w || r >= win.h) return 0;
+  return win.bands[b][r * win.w + c];
+}
+function rscale(item, key) {
+  const rb = ((item.assets[key] || {})['raster:bands'] || [])[0] || {};
+  const sc = rb.scale != null ? rb.scale : 0.0001;
+  let off = rb.offset;
+  if (off == null) off = item.properties.datetime >= '2022-01-25' ? -0.1 : 0;
+  return [sc, off];
+}
+function utmDef(item, lon, lat) {
+  const p = item.properties;
+  let epsg = p['proj:epsg'] || (p['proj:code'] ? +String(p['proj:code']).replace('EPSG:', '') : null);
+  let zone, south;
+  if (epsg && epsg >= 32601 && epsg <= 32760) { zone = epsg % 100; south = epsg >= 32700; }
+  else { zone = Math.floor((lon + 180) / 6) + 1; south = lat < 0; }
+  return `+proj=utm +zone=${zone} ${south ? '+south ' : ''}+datum=WGS84 +units=m +no_defs`;
+}
+// Devuelve la grilla NDVI del lote (en lat/lon) lista para pintar o resumir.
+async function computeScene(ring, item, opt = {}) {
+  const mpp = opt.mpp || 5;
+  const bb = bboxOf(ring), pad = 0.0001;
+  const minLon = bb.minLon - pad, maxLon = bb.maxLon + pad, minLat = bb.minLat - pad, maxLat = bb.maxLat + pad;
+  const mid = (minLat + maxLat) / 2;
+  const fwd = proj4('EPSG:4326', utmDef(item, (minLon + maxLon) / 2, mid));
+  const cs = [[minLon, minLat], [minLon, maxLat], [maxLon, minLat], [maxLon, maxLat]].map(p => fwd.forward(p));
+  const mnX = Math.min(...cs.map(c => c[0])) - 20, mxX = Math.max(...cs.map(c => c[0])) + 20;
+  const mnY = Math.min(...cs.map(c => c[1])) - 20, mxY = Math.max(...cs.map(c => c[1])) + 20;
+  const wM = (maxLon - minLon) * 111320 * Math.cos(mid * D2R), hM = (maxLat - minLat) * 110540;
+  const W = Math.max(20, Math.min(700, Math.round(wM / mpp))), H = Math.max(20, Math.min(700, Math.round(hM / mpp)));
+  const A = item.assets;
+  const [redI, nirI, sclI] = await Promise.all([getImage(A.red.href), getImage(A.nir.href), A.scl ? getImage(A.scl.href) : null]);
+  const [redW, nirW, sclW] = await Promise.all([readWin(redI, mnX, mnY, mxX, mxY), readWin(nirI, mnX, mnY, mxX, mxY), sclI ? readWin(sclI, mnX, mnY, mxX, mxY) : null]);
+  let rgbW = null;
+  if (opt.rgb && A.visual) rgbW = await readWin(await getImage(A.visual.href), mnX, mnY, mxX, mxY, [0, 1, 2]);
+  const [sR, oR] = rscale(item, 'red'), [sN, oN] = rscale(item, 'nir');
+  const nd = new Float32Array(W * H).fill(NaN), st = new Uint8Array(W * H); // st: 0 fuera, 1 válido, 2 nube/sombra, 3 sin dato
+  const rgb = rgbW ? new Uint8ClampedArray(W * H * 3) : null;
+  const lons = new Float64Array(W), lats = new Float64Array(H);
+  for (let i = 0; i < W; i++) lons[i] = minLon + (i + .5) / W * (maxLon - minLon);
+  for (let j = 0; j < H; j++) lats[j] = maxLat - (j + .5) / H * (maxLat - minLat);
+  let inside = 0, valid = 0, cloud = 0;
+  const vals = [];
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const lon = lons[i], lat = lats[j];
+    if (!pointInRing(lon, lat, ring)) continue;
+    inside++;
+    const k = j * W + i;
+    const [X, Y] = fwd.forward([lon, lat]);
+    const rd = samp(redW, 0, X, Y), nr = samp(nirW, 0, X, Y), sc = sclW ? samp(sclW, 0, X, Y) : 4;
+    if (rgb) { rgb[k * 3] = samp(rgbW, 0, X, Y); rgb[k * 3 + 1] = samp(rgbW, 1, X, Y); rgb[k * 3 + 2] = samp(rgbW, 2, X, Y); }
+    if ((rd === 0 && nr === 0) || sc === 0 || sc === 1) { st[k] = 3; continue; }
+    if (sc === 3 || sc === 8 || sc === 9 || sc === 10 || sc === 11) { st[k] = 2; cloud++; continue; }
+    const r = rd * sR + oR, n = nr * sN + oN;
+    if (r + n <= 0) { st[k] = 3; continue; }
+    const v = (n - r) / (n + r);
+    nd[k] = v; st[k] = 1; valid++; vals.push(v);
+  }
+  let stats = { mean: NaN, min: NaN, max: NaN, p5: NaN, p95: NaN };
+  if (vals.length) {
+    const s = Float32Array.from(vals).sort();
+    let sum = 0; for (const v of s) sum += v;
+    stats = { mean: sum / s.length, min: s[0], max: s[s.length - 1], p5: s[Math.floor(.05 * (s.length - 1))], p95: s[Math.floor(.95 * (s.length - 1))] };
+  }
+  return { W, H, bounds: [[minLat, minLon], [maxLat, maxLon]], nd, st, rgb, stats, inside, validPct: inside ? valid / inside * 100 : 0, cloudPct: inside ? cloud / inside * 100 : 0 };
+}
+const RAMP = [[0, [140, 45, 4]], [.2, [217, 95, 14]], [.4, [254, 196, 79]], [.55, [217, 240, 140]], [.75, [102, 189, 99]], [1, [0, 90, 40]]];
+function ramp(t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 1; i < RAMP.length; i++) if (t <= RAMP[i][0]) {
+    const [t0, c0] = RAMP[i - 1], [t1, c1] = RAMP[i], f = (t - t0) / (t1 - t0);
+    return [c0[0] + (c1[0] - c0[0]) * f, c0[1] + (c1[1] - c0[1]) * f, c0[2] + (c1[2] - c0[2]) * f];
+  }
+  return RAMP[RAMP.length - 1][1];
+}
+
+/* ---------- lluvia (Open-Meteo, sin cuenta) ---------- */
+const rainCache = {};
+async function fetchRain(lat, lon, from) {
+  const key = lat.toFixed(2) + ',' + lon.toFixed(2);
+  const rc = rainCache[key] || (rainCache[key] = { days: {}, fcT: 0, archFrom: null });
+  const today = iso(new Date());
+  if (Date.now() - rc.fcT > 30 * 60e3) {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&daily=precipitation_sum,precipitation_probability_max&past_days=92&forecast_days=16&timezone=America%2FMontevideo`);
+    if (!r.ok) throw new Error('Pronóstico: HTTP ' + r.status);
+    const j = await r.json();
+    j.daily.time.forEach((t, i) => { rc.days[t] = { mm: j.daily.precipitation_sum[i], p: j.daily.precipitation_probability_max ? j.daily.precipitation_probability_max[i] : null }; });
+    rc.fcT = Date.now();
+  }
+  const cutoff = addDays(today, -92);
+  if (from < cutoff && !(rc.archFrom && rc.archFrom <= from)) {
+    const r = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&start_date=${from}&end_date=${addDays(cutoff, -1)}&daily=precipitation_sum&timezone=America%2FMontevideo`);
+    if (!r.ok) throw new Error('Histórico de lluvia: HTTP ' + r.status);
+    const j = await r.json();
+    j.daily.time.forEach((t, i) => { rc.days[t] = { mm: j.daily.precipitation_sum[i], p: null }; });
+    rc.archFrom = from;
+  }
+  return rc.days;
+}
+</script>
+
+<!-- ===================== INTERFAZ ===================== -->
+<script id="ui">
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+const KEY = 'agrolotes_v1', KEYN = 'agrolotes_ndvi_v1';
+const COLORS = ['#ffca28', '#29b6f6', '#ef5350', '#ab47bc', '#26a69a', '#ff7043', '#9ccc65', '#ec407a'];
+const CULTIVOS = ['Trigo', 'Cebada', 'Canola', 'Avena', 'Soja 1ª', 'Soja 2ª', 'Maíz 1ª', 'Maíz 2ª', 'Sorgo', 'Girasol', 'Pastura', 'Otro'];
+let DB = { lotes: [], campanas: [], lluvias: [], meta: {} };
+let NDVI = {};
+try { const d = JSON.parse(localStorage.getItem(KEY)); if (d) DB = Object.assign(DB, d); } catch (e) { }
+try { NDVI = JSON.parse(localStorage.getItem(KEYN)) || {}; } catch (e) { }
+function save() { try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { toast('No se pudo guardar: almacenamiento lleno'); } }
+function saveN() { try { localStorage.setItem(KEYN, JSON.stringify(NDVI)); } catch (e) { } }
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
+const ui = { tab: 'lotes', sheet: 'mid', lotId: null, drawing: null, cFlot: 'all', cFcamp: 'all',
+  sat: { from: addDays(iso(new Date()), -90), to: iso(new Date()), maxCloud: 60, scenes: [], sel: null, grid: null, mode: 'ndvi', rel: false, opacity: .85, busy: '', curve: null },
+  rain: { lotId: null, from: addDays(iso(new Date()), -30), to: addDays(iso(new Date()), 10), data: null, busy: false, err: '' } };
+const lot = id => DB.lotes.find(l => l.id === id);
+const lotName = id => id === 'all' ? 'Todos los lotes' : (lot(id) ? lot(id).nombre : '(lote borrado)');
+
+/* ---------- utilidades UI ---------- */
+function toast(m, ms = 2600) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), ms); }
+function openModal(html) { $('#modalbox').innerHTML = html; $('#modal').hidden = false; }
+function closeModal() { $('#modal').hidden = true; $('#modalbox').innerHTML = ''; }
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+function formModal(title, body, onSave, extra = '') {
+  openModal(`<h2>${esc(title)}</h2><form id="mf">${body}<div class="row" style="margin-top:14px"><button type="button" class="btn" data-act="closeModal">Cancelar</button><button class="btn p">Guardar</button></div>${extra}</form>`);
+  $('#mf').onsubmit = e => { e.preventDefault(); onSave(Object.fromEntries(new FormData(e.target))); };
+}
+const downloadFile = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500); };
+
+/* ---------- mapa ---------- */
+const map = L.map('map', { zoomControl: false, maxZoom: 20 }).setView([-32.7, -58.1], 11);
+L.control.zoom({ position: 'topleft' }).addTo(map);
+const esri = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 19, maxZoom: 20, attribution: 'Esri, Maxar, Earthstar' });
+const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19, maxZoom: 20, attribution: '© OpenStreetMap' });
+let base = esri; esri.addTo(map);
+const lotsLayer = L.layerGroup().addTo(map), drawLayer = L.layerGroup().addTo(map);
+let overlay = null, locMarker = null;
+map.on('zoomend', () => map.getContainer().classList.toggle('zlow', map.getZoom() < 13));
+window.addEventListener('resize', () => map.invalidateSize());
+
+function drawLots() {
+  lotsLayer.clearLayers();
+  for (const l of DB.lotes) {
+    const sel = l.id === ui.lotId;
+    const p = L.polygon(l.ring.map(c => [c[1], c[0]]), { color: sel ? '#fff176' : l.color, weight: sel ? 3 : 2, fillColor: l.color, fillOpacity: (sel && overlay) ? 0 : .12 });
+    p.bindTooltip(`${esc(l.nombre)} · ${areaHa(l.ring).toFixed(1)} ha`, { permanent: true, direction: 'center', className: 'lt' });
+    p.on('click', ev => { if (ui.drawing) return; L.DomEvent.stop(ev); selectLot(l.id); });
+    lotsLayer.addLayer(p);
+  }
+  map.getContainer().classList.toggle('zlow', map.getZoom() < 13);
+}
+function fitLots(ids) {
+  const ls = DB.lotes.filter(l => !ids || ids.includes(l.id)); if (!ls.length) return;
+  const pts = ls.flatMap(l => l.ring.map(c => [c[1], c[0]]));
+  map.fitBounds(L.latLngBounds(pts), { padding: [30, 30], maxZoom: 17 });
+}
+function selectLot(id, zoom = true) {
+  if (ui.lotId !== id) { clearOverlay(); ui.sat.scenes = []; ui.sat.sel = null; ui.sat.grid = null; ui.sat.curve = null; ui.rain.data = null; }
+  ui.lotId = id; ui.rain.lotId = id; drawLots();
+  if (zoom) { fitLots([id]); }
+  render();
+}
+function clearOverlay() { if (overlay) { map.removeLayer(overlay); overlay = null; } }
+
+/* ---------- dibujo de lotes ---------- */
+function startDraw() { ui.drawing = []; $('#drawbar').hidden = false; ui.sheet = 'min'; applySheet(); toast('Tocá el mapa para marcar cada esquina del lote', 3500); }
+function redrawDraft() {
+  drawLayer.clearLayers(); const p = ui.drawing; if (!p) return;
+  p.forEach(ll => drawLayer.addLayer(L.circleMarker(ll, { radius: 6, color: '#fff', weight: 2, fillColor: '#e53935', fillOpacity: 1 })));
+  if (p.length > 1) drawLayer.addLayer(L.polygon(p, { color: '#ff5252', weight: 3, fillOpacity: .15 }));
+}
+map.on('click', e => { if (!ui.drawing) return; ui.drawing.push([e.latlng.lat, e.latlng.lng]); redrawDraft(); });
+function endDraw() { ui.drawing = null; $('#drawbar').hidden = true; drawLayer.clearLayers(); }
+
+/* ---------- hoja inferior / pestañas ---------- */
+function applySheet() { $('#sheet').className = ui.sheet; setTimeout(() => map.invalidateSize(), 250); }
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => {
+  if (ui.tab === b.dataset.tab) { ui.sheet = ui.sheet === 'min' ? 'mid' : 'min'; }
+  else { ui.tab = b.dataset.tab; if (ui.sheet === 'min') ui.sheet = 'mid'; }
+  applySheet(); render();
+}));
+
+/* ---------- render ---------- */
+function render() {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  const c = $('#content'), top = c.scrollTop;
+  ({ lotes: rLotes, sat: rSat, camp: rCamp, rain: rRain, mas: rMas })[ui.tab](c);
+  c.scrollTop = top;
+}
+const lastCrop = id => DB.campanas.filter(r => r.lotId === id).sort((a, b) => (b.fechaSiembra || '').localeCompare(a.fechaSiembra || ''))[0];
+const needLot = () => `<div class="card">Primero cargá un lote en la pestaña <b>Lotes</b> (importando un KML/KMZ o dibujándolo).</div>`;
+const lotSelect = (cur, attr, withAll) => `<select ${attr}>${withAll ? `<option value="all" ${cur === 'all' ? 'selected' : ''}>${withAll}</option>` : ''}${DB.lotes.map(l => `<option value="${l.id}" ${l.id === cur ? 'selected' : ''}>${esc(l.nombre)} (${areaHa(l.ring).toFixed(1)} ha)</option>`).join('')}</select>`;
+
+/* ===== LOTES ===== */
+function rLotes(c) {
+  const tot = DB.lotes.reduce((a, l) => a + areaHa(l.ring), 0);
+  const daysB = DB.meta.lastBackup ? daysBetween(DB.meta.lastBackup, iso(new Date())) : null;
+  const hasData = DB.lotes.length || DB.campanas.length || DB.lluvias.length;
+  c.innerHTML = `<h2>Lotes <span class="badge">${DB.lotes.length} · ${tot.toFixed(1)} ha</span></h2>
+  ${hasData && (daysB === null || daysB > 14) ? `<div class="warn">⚠️ ${daysB === null ? 'Todavía no hiciste ningún respaldo.' : `Último respaldo hace ${daysB} días.`} Los datos viven en este navegador: hacé un respaldo en <b>Más</b>.</div>` : ''}
+  <div class="row"><button class="btn p" data-act="import">📂 Importar KML / KMZ</button><button class="btn" data-act="draw">✏️ Dibujar lote</button></div>
+  ${DB.lotes.length ? '' : '<p class="muted">Importá el KML/KMZ que ya tenés de los lotes (el de XAG sirve), o dibujá el lote tocando el mapa.</p>'}
+  ${DB.lotes.map(l => {
+    const cr = lastCrop(l.id), sel = l.id === ui.lotId;
+    return `<div class="card click ${sel ? 'sel' : ''}" data-act="pickLot" data-id="${l.id}">
+      <div><span class="dot" style="background:${l.color}"></span><b>${esc(l.nombre)}</b> <span class="badge">${areaHa(l.ring).toFixed(1)} ha</span>${cr ? `<span class="badge b">${esc(cr.cultivo)} ${esc(cr.campania)}</span>` : ''}</div>
+      ${l.notas ? `<div class="kv">${esc(l.notas)}</div>` : ''}
+      ${sel ? `<div class="row"><button class="btn s" data-act="goSat" data-id="${l.id}">🛰️ Satélite</button><button class="btn s" data-act="editLot" data-id="${l.id}">✏️ Editar</button><button class="btn s d" data-act="delLot" data-id="${l.id}">🗑️ Borrar</button></div>` : ''}
+    </div>`;
+  }).join('')}`;
+}
+async function importFiles(files) {
+  const found = [];
+  for (const f of files) {
+    try {
+      const n = f.name.toLowerCase();
+      if (n.endsWith('.kmz') || (n.endsWith('.zip'))) {
+        const z = await JSZip.loadAsync(await f.arrayBuffer());
+        const names = Object.keys(z.files).filter(k => k.toLowerCase().endsWith('.kml')).sort((a, b) => (a.toLowerCase().endsWith('doc.kml') ? -1 : 1));
+        for (const k of names) found.push(...parseKML(await z.files[k].async('string')));
+      } else if (n.endsWith('.kml')) found.push(...parseKML(await f.text()));
+      else if (n.endsWith('.json') || n.endsWith('.geojson')) {
+        const t = await f.text(); let j; try { j = JSON.parse(t); } catch (e) { }
+        if (j && j.lotes && j.campanas) { restoreBackup(j); return; }
+        found.push(...parseGeoJSON(t));
+      } else toast(`No sé leer "${f.name}"`);
+    } catch (e) { console.error(e); toast(`Error leyendo ${f.name}`); }
+  }
+  if (!found.length) { toast('No encontré polígonos en el archivo'); return; }
+  openModal(`<h2>Importar lotes</h2><p class="muted">Encontré ${found.length} polígonos. Destildá los que no sean lotes (obstáculos, zonas sin aplicar, etc.).</p>
+  <form id="imf">${found.map((p, i) => `<label style="display:flex;gap:8px;align-items:center;color:var(--tx);font-size:15px"><input type="checkbox" name="c${i}" ${areaHa(p.ring) >= 0.5 ? 'checked' : ''}> <input name="n${i}" value="${esc(p.nombre)}" style="flex:1"> <span class="muted">${areaHa(p.ring).toFixed(1)} ha</span></label>`).join('')}
+  <div class="row" style="margin-top:14px"><button type="button" class="btn" data-act="closeModal">Cancelar</button><button class="btn p">Importar</button></div></form>`);
+  $('#imf').onsubmit = e => {
+    e.preventDefault(); const fd = new FormData(e.target); let n = 0;
+    found.forEach((p, i) => { if (fd.get('c' + i)) { DB.lotes.push({ id: uid(), nombre: (fd.get('n' + i) || 'Lote').trim(), ring: p.ring, color: COLORS[DB.lotes.length % COLORS.length], notas: '' }); n++; } });
+    save(); closeModal(); drawLots(); fitLots(); render(); toast(`${n} lotes importados`);
+  };
+}
+
+/* ===== SATÉLITE ===== */
+function rSat(c) {
+  const s = ui.sat;
+  if (!DB.lotes.length) { c.innerHTML = '<h2>Satélite</h2>' + needLot(); return; }
+  if (!lot(ui.lotId)) { ui.lotId = DB.lotes[0].id; ui.rain.lotId = ui.lotId; drawLots(); }
+  const l = lot(ui.lotId);
+  const sc = s.sel;
+  const crop = l && lastCrop(l.id);
+  c.innerHTML = `<h2>Satélite · Sentinel-2</h2>
+  <label>Lote</label>${lotSelect(ui.lotId, 'data-chg="satLot"')}
+  ${!l ? '<p class="muted">Elegí un lote para buscar imágenes.</p>' : `
+  <div class="g2"><div><label>Desde</label><input type="date" value="${s.from}" data-chg="satFrom"></div><div><label>Hasta</label><input type="date" value="${s.to}" data-chg="satTo"></div></div>
+  <div class="g2"><div><label>Nubes máx. (escena)</label><select data-chg="satCloud">${[20, 40, 60, 80].map(v => `<option ${v === s.maxCloud ? 'selected' : ''} value="${v}">${v}%</option>`).join('')}</select></div>
+  <div><label>Atajo</label><select data-chg="satQuick"><option value="">Rango rápido…</option><option value="30">Últimos 30 días</option><option value="90">Últimos 90 días</option><option value="180">Últimos 6 meses</option>${crop && crop.fechaSiembra ? '<option value="siembra">Desde la siembra</option>' : ''}</select></div></div>
+  <div class="row"><button class="btn p" data-act="satSearch">🔍 Buscar imágenes</button></div>
+  ${s.busy ? `<p class="muted" id="busy"><span class="spin"></span>${esc(s.busy)}</p>` : ''}
+  ${sc && s.grid ? satCard(s) : ''}
+  ${s.scenes.length ? `<h3>${s.scenes.length} fechas disponibles</h3>${s.scenes.map(x => `<button class="scene ${sc && sc.date === x.date ? 'on' : ''}" data-act="satLoad" data-date="${x.date}"><span><b>${fmtD(x.date)}</b>${x.full ? '' : ' <span class="badge w">parcial</span>'}</span><span class="badge ${x.cloud < 15 ? '' : x.cloud < 40 ? 'w' : 'r'}">☁︎ ${Math.round(x.cloud)}%</span></button>`).join('')}` : (s.busy ? '' : '<p class="muted">Tocá <b>Buscar imágenes</b>. Cada pasada de Sentinel-2 llega cada ~5 días y es gratis. Los porcentajes de nubes son de toda la escena; el del lote se calcula al abrirla.</p>')}
+  ${s.curve ? curveCard(l) : ''}
+  `}`;
+}
+function satCard(s) {
+  const g = s.grid, st = g.stats, rel = s.rel;
+  const lo = rel ? st.p5 : 0.1, hi = rel ? Math.max(st.p95, st.p5 + .05) : 0.9;
+  const grad = RAMP.map(([t, col]) => `rgb(${col.map(Math.round)}) ${t * 100}%`).join(',');
+  return `<div class="card"><b>${fmtD(s.sel.date)}</b> <span class="badge ${g.cloudPct > 30 ? 'r' : g.cloudPct > 5 ? 'w' : ''}">☁︎ en el lote ${g.cloudPct.toFixed(0)}%</span>
+  <div class="stats"><div class="stat"><b>${isNaN(st.mean) ? '—' : st.mean.toFixed(2)}</b><small>NDVI medio</small></div><div class="stat"><b>${isNaN(st.p5) ? '—' : st.p5.toFixed(2)}</b><small>p5</small></div><div class="stat"><b>${isNaN(st.p95) ? '—' : st.p95.toFixed(2)}</b><small>p95</small></div></div>
+  <div class="seg"><button class="${s.mode === 'ndvi' ? 'on' : ''}" data-act="satMode" data-m="ndvi">NDVI</button><button class="${s.mode === 'rgb' ? 'on' : ''}" data-act="satMode" data-m="rgb">Color natural</button></div>
+  ${s.mode === 'ndvi' ? `<div class="seg"><button class="${!rel ? 'on' : ''}" data-act="satRel" data-r="0">Escala fija</button><button class="${rel ? 'on' : ''}" data-act="satRel" data-r="1">Relativa al lote</button></div>
+  <div class="legend" style="background:linear-gradient(90deg,${grad})"></div><div class="lgl"><span>${lo.toFixed(2)}</span><span>NDVI</span><span>${hi.toFixed(2)}</span></div>` : ''}
+  <label>Transparencia de la capa</label><input type="range" min="20" max="100" value="${Math.round(s.opacity * 100)}" data-chg="satOp">
+  ${g.cloudPct > 0 ? '<p class="muted">Las zonas blancas son nubes o sombras que el satélite detectó; no entran en el promedio.</p>' : ''}
+  <div class="row"><button class="btn" data-act="curve">📈 Curva NDVI del período</button></div></div>`;
+}
+function paintGrid(g, mode, rel) {
+  const cv = document.createElement('canvas'); cv.width = g.W; cv.height = g.H;
+  const ctx = cv.getContext('2d'), im = ctx.createImageData(g.W, g.H), d = im.data;
+  const lo = rel ? g.stats.p5 : 0.1, hi = rel ? Math.max(g.stats.p95, g.stats.p5 + .05) : 0.9;
+  for (let k = 0; k < g.W * g.H; k++) {
+    const s = g.st[k]; if (s === 0 || s === 3) continue;
+    const o = k * 4;
+    if (mode === 'rgb' && g.rgb) { d[o] = Math.min(255, g.rgb[k * 3] * 1.15); d[o + 1] = Math.min(255, g.rgb[k * 3 + 1] * 1.15); d[o + 2] = Math.min(255, g.rgb[k * 3 + 2] * 1.15); d[o + 3] = 255; continue; }
+    if (s === 2) { d[o] = d[o + 1] = d[o + 2] = 255; d[o + 3] = 150; continue; }
+    const c = ramp((g.nd[k] - lo) / (hi - lo));
+    d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = 255;
+  }
+  ctx.putImageData(im, 0, 0);
+  return cv.toDataURL('image/png');
+}
+function showOverlay() {
+  const s = ui.sat; if (!s.grid) return; clearOverlay();
+  overlay = L.imageOverlay(paintGrid(s.grid, s.mode, s.rel), s.grid.bounds, { opacity: s.opacity, interactive: false }).addTo(map);
+  drawLots();
+}
+async function loadScene(date) {
+  const s = ui.sat, l = lot(ui.lotId), sc = s.scenes.find(x => x.date === date); if (!l || !sc) return;
+  s.sel = sc; s.busy = 'Descargando la imagen del ' + fmtD(date) + '…'; render();
+  try {
+    s.grid = await computeScene(l.ring, sc.item, { mpp: 5, rgb: true });
+    const key = l.id + '|' + sc.item.id;
+    NDVI[key] = { d: date, m: s.grid.stats.mean, c: s.grid.cloudPct, v: s.grid.validPct }; saveN();
+    s.busy = ''; showOverlay(); fitLots([l.id]); ui.sheet = 'mid'; applySheet();
+  } catch (e) { console.error(e); s.busy = ''; s.grid = null; toast('No pude leer la imagen: ' + e.message, 5000); }
+  render();
+}
+async function satSearch() {
+  const s = ui.sat, l = lot(ui.lotId); if (!l) return toast('Elegí un lote');
+  s.busy = 'Buscando imágenes…'; s.scenes = []; s.curve = null; render();
+  try { s.scenes = await searchScenes(l.ring, s.from, s.to, s.maxCloud); if (!s.scenes.length) toast('No hay imágenes con esos filtros: probá más nubes o más días', 4500); }
+  catch (e) { console.error(e); toast('Falló la búsqueda: ' + e.message + '. ¿Hay internet?', 5000); }
+  s.busy = ''; render();
+}
+async function buildCurve() {
+  const s = ui.sat, l = lot(ui.lotId); if (!l || !s.scenes.length) return toast('Primero buscá imágenes');
+  const list = s.scenes.filter(x => x.cloud < 60).slice(0, 45); let i = 0, done = 0;
+  s.busy = `Calculando NDVI de ${list.length} fechas… 0/${list.length}`; render();
+  const worker = async () => {
+    while (i < list.length) {
+      const x = list[i++], key = l.id + '|' + x.item.id;
+      if (!NDVI[key]) { try { const g = await computeScene(l.ring, x.item, { mpp: 10 }); NDVI[key] = { d: x.date, m: g.stats.mean, c: g.cloudPct, v: g.validPct }; } catch (e) { NDVI[key] = { d: x.date, err: 1 }; } }
+      done++; s.busy = `Calculando NDVI de ${list.length} fechas… ${done}/${list.length}`; const el = $('#busy'); if (el && s.busy) el.innerHTML = '<span class="spin"></span>' + s.busy;
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]); saveN();
+  s.curve = list.map(x => ({ date: x.date, ...NDVI[l.id + '|' + x.item.id] })).filter(p => !p.err && isFinite(p.m) && p.v >= 40).sort((a, b) => a.date.localeCompare(b.date));
+  s.busy = ''; if (!s.curve.length) toast('Ninguna fecha tuvo suficientes píxeles sin nubes'); render();
+}
+function curveCard(l) {
+  const pts = ui.sat.curve; if (!pts || !pts.length) return '';
+  const W = 340, H = 190, pl = 30, pr = 8, pt = 10, pb = 24;
+  const t0 = Date.parse(pts[0].date), t1 = Math.max(Date.parse(pts[pts.length - 1].date), t0 + 864e5 * 10);
+  const X = d => pl + (Date.parse(d) - t0) / (t1 - t0) * (W - pl - pr), Y = v => pt + (1 - Math.max(0, Math.min(1, v))) * (H - pt - pb);
+  let g = [0, .25, .5, .75, 1].map(v => `<line x1="${pl}" x2="${W - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e3e8e1"/><text x="${pl - 4}" y="${Y(v) + 4}" font-size="10" text-anchor="end" fill="#6b7a6e">${v}</text>`).join('');
+  const recs = DB.campanas.filter(r => r.lotId === l.id), marks = [];
+  recs.forEach(r => { if (r.fechaSiembra) marks.push([r.fechaSiembra, '#2e7d32', 'Siembra']); if (r.fechaCosecha) marks.push([r.fechaCosecha, '#e65100', 'Cosecha']); });
+  marks.filter(m => Date.parse(m[0]) >= t0 && Date.parse(m[0]) <= t1).forEach(m => g += `<line x1="${X(m[0])}" x2="${X(m[0])}" y1="${pt}" y2="${H - pb}" stroke="${m[1]}" stroke-dasharray="4 3"/><text x="${X(m[0]) + 3}" y="${pt + 10}" font-size="10" fill="${m[1]}">${m[2]}</text>`);
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.date).toFixed(1)},${Y(p.m).toFixed(1)}`).join('');
+  g += `<path d="${path}" fill="none" stroke="#1b5e20" stroke-width="2"/>` + pts.map(p => `<circle cx="${X(p.date)}" cy="${Y(p.m)}" r="${p.c > 15 ? 3 : 4.5}" fill="${p.c > 15 ? '#fff' : '#1b5e20'}" stroke="#1b5e20" stroke-width="1.6" data-act="satLoad" data-date="${p.date}" style="cursor:pointer"/>`).join('');
+  const ticks = [t0, (t0 + t1) / 2, t1].map(t => { const d = iso(new Date(t)); return `<text x="${X(d)}" y="${H - 6}" font-size="10" text-anchor="middle" fill="#6b7a6e">${d.slice(8, 10)}/${d.slice(5, 7)}</text>`; }).join('');
+  return `<h3>NDVI medio de ${esc(l.nombre)}</h3><div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%">${g}${ticks}</svg><div class="muted">Tocá un punto para ver ese día en el mapa. Puntos huecos = más de 15% de nubes en el lote.</div></div>`;
+}
+
+/* ===== CAMPAÑA ===== */
+function rCamp(c) {
+  if (!DB.lotes.length) { c.innerHTML = '<h2>Campaña</h2>' + needLot(); return; }
+  const camps = [...new Set(DB.campanas.map(x => x.campania))].sort().reverse();
+  const rec = DB.campanas.filter(r => (ui.cFlot === 'all' || r.lotId === ui.cFlot) && (ui.cFcamp === 'all' || r.campania === ui.cFcamp))
+    .sort((a, b) => (b.fechaSiembra || b.campania || '').localeCompare(a.fechaSiembra || a.campania || ''));
+  const grp = {};
+  rec.forEach(r => { const l = lot(r.lotId); if (!l || r.rinde == null) return; const ha = areaHa(l.ring), g = grp[r.cultivo] || (grp[r.cultivo] = { ha: 0, kg: 0 }); g.ha += ha; g.kg += r.rinde * ha; });
+  c.innerHTML = `<h2>Campaña</h2>
+  <div class="g2"><div><label>Lote</label>${lotSelect(ui.cFlot, 'data-chg="cFlot"', 'Todos')}</div>
+  <div><label>Campaña</label><select data-chg="cFcamp"><option value="all">Todas</option>${camps.map(x => `<option ${x === ui.cFcamp ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div></div>
+  <div class="row"><button class="btn p" data-act="addCamp">+ Siembra / cosecha / rinde</button></div>
+  ${Object.keys(grp).length ? `<h3>Resumen por cultivo</h3><div class="card"><table><tr><th>Cultivo</th><th>ha</th><th>Rinde medio</th><th>Producción</th></tr>${Object.entries(grp).map(([k, g]) => `<tr><td>${esc(k)}</td><td>${g.ha.toFixed(0)}</td><td><b>${Math.round(g.kg / g.ha)}</b> kg/ha</td><td>${(g.kg / 1000).toFixed(1)} t</td></tr>`).join('')}</table></div>` : ''}
+  <h3>Registros (${rec.length})</h3>
+  ${rec.length ? rec.map(r => {
+    const l = lot(r.lotId), ha = l ? areaHa(l.ring) : 0, dias = r.fechaSiembra && r.fechaCosecha ? daysBetween(r.fechaSiembra, r.fechaCosecha) : null;
+    return `<div class="card click" data-act="editCamp" data-id="${r.id}"><div><b>${esc(lotName(r.lotId))}</b> · ${esc(r.cultivo)} ${esc(r.variedad || '')} <span class="badge">${esc(r.campania)}</span></div>
+    <div class="kv">🌱 Siembra ${fmtD(r.fechaSiembra)} · 🌾 Cosecha ${fmtD(r.fechaCosecha)}${dias != null ? ` · ${dias} días` : ''}</div>
+    ${r.rinde != null ? `<div><b>${Math.round(r.rinde)} kg/ha</b> <span class="kv">· ${(r.rinde * ha / 1000).toFixed(1)} t en ${ha.toFixed(1)} ha${r.humedad != null ? ` · ${r.humedad}% hum.` : ''}</span></div>` : ''}
+    ${r.notas ? `<div class="kv">${esc(r.notas)}</div>` : ''}</div>`;
+  }).join('') : '<p class="muted">Todavía no hay registros. Cargá la siembra cuando la hagas y la cosecha con el rinde al terminar.</p>'}`;
+}
+function campForm(r) {
+  const y = new Date().getFullYear(), defC = (new Date().getMonth() >= 3) ? `${y}/${String(y + 1).slice(2)}` : `${y - 1}/${String(y).slice(2)}`;
+  r = r || { lotId: ui.cFlot !== 'all' ? ui.cFlot : ui.lotId || DB.lotes[0].id, campania: ui.cFcamp !== 'all' ? ui.cFcamp : defC, cultivo: 'Trigo' };
+  const camps = [...new Set([...DB.campanas.map(x => x.campania), defC, 'Invierno ' + y])];
+  formModal(r.id ? 'Editar registro' : 'Nuevo registro', `
+  <label>Lote</label>${lotSelect(r.lotId, 'name="lotId"')}
+  <div class="g2"><div><label>Campaña</label><input name="campania" list="dl-camp" value="${esc(r.campania)}" required><datalist id="dl-camp">${camps.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+  <div><label>Cultivo</label><select name="cultivo">${CULTIVOS.map(x => `<option ${x === r.cultivo ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
+  <label>Variedad / híbrido</label><input name="variedad" value="${esc(r.variedad || '')}">
+  <div class="g2"><div><label>Fecha de siembra</label><input type="date" name="fechaSiembra" value="${r.fechaSiembra || ''}"></div><div><label>Fecha de cosecha</label><input type="date" name="fechaCosecha" value="${r.fechaCosecha || ''}"></div></div>
+  <div class="g2"><div><label>Rinde (kg/ha)</label><input type="number" inputmode="decimal" step="any" name="rinde" value="${r.rinde ?? ''}"></div><div><label>Humedad (%)</label><input type="number" inputmode="decimal" step="any" name="humedad" value="${r.humedad ?? ''}"></div></div>
+  <label>Observaciones</label><textarea name="notas" rows="2">${esc(r.notas || '')}</textarea>`,
+    d => {
+      const o = { id: r.id || uid(), lotId: d.lotId, campania: d.campania.trim(), cultivo: d.cultivo, variedad: d.variedad.trim(), fechaSiembra: d.fechaSiembra || '', fechaCosecha: d.fechaCosecha || '', rinde: num(d.rinde), humedad: num(d.humedad), notas: d.notas.trim() };
+      const i = DB.campanas.findIndex(x => x.id === o.id); if (i >= 0) DB.campanas[i] = o; else DB.campanas.push(o);
+      save(); closeModal(); render(); toast('Guardado');
+    }, r.id ? `<div class="row"><button type="button" class="btn d" data-act="delCamp" data-id="${r.id}">🗑️ Borrar registro</button></div>` : '');
+}
+
+/* ===== LLUVIA ===== */
+function realFor(lotId, date) {
+  const a = DB.lluvias.filter(x => x.fecha === date && x.lotId === lotId); if (a.length) return a.reduce((s, x) => s + x.mm, 0);
+  const b = DB.lluvias.filter(x => x.fecha === date && x.lotId === 'all'); return b.length ? b.reduce((s, x) => s + x.mm, 0) : null;
+}
+function setReal(lotId, date, v) {
+  DB.lluvias = DB.lluvias.filter(x => !(x.fecha === date && x.lotId === lotId));
+  if (v !== '' && !isNaN(+v)) DB.lluvias.push({ id: uid(), lotId, fecha: date, mm: +v, notas: '' });
+  save();
+}
+async function loadRain() {
+  const r = ui.rain, l = lot(r.lotId || ui.lotId || (DB.lotes[0] && DB.lotes[0].id)); if (!l) return;
+  r.lotId = l.id; r.busy = true; r.err = ''; render();
+  try { const c = centroid(l.ring); r.data = await fetchRain(c.lat, c.lon, r.from); } catch (e) { console.error(e); r.err = e.message; }
+  r.busy = false; render();
+}
+function rRain(c) {
+  const r = ui.rain;
+  if (!DB.lotes.length) { c.innerHTML = '<h2>Lluvia</h2>' + needLot(); return; }
+  if (!r.lotId || !lot(r.lotId)) r.lotId = ui.lotId || DB.lotes[0].id;
+  const l = lot(r.lotId), today = iso(new Date());
+  const head = `<h2>Lluvia</h2><label>Lote (ubicación)</label>${lotSelect(r.lotId, 'data-chg="rainLot"')}
+  <div class="g2"><div><label>Desde</label><input type="date" value="${r.from}" data-chg="rainFrom"></div><div><label>Hasta</label><input type="date" value="${r.to}" data-chg="rainTo"></div></div>
+  <div class="row"><button class="btn s" data-act="rainQuick" data-d="30">30 días</button><button class="btn s" data-act="rainQuick" data-d="90">90 días</button><button class="btn s" data-act="rainQuick" data-d="siembra">Desde siembra</button><button class="btn p s" data-act="addRain">+ Registrar lluvia</button></div>`;
+  if (r.busy) { c.innerHTML = head + '<p class="muted"><span class="spin"></span>Consultando estimaciones…</p>'; return; }
+  if (!r.data) { c.innerHTML = head + `${r.err ? `<div class="warn">${esc(r.err)}</div>` : ''}<div class="row"><button class="btn p" data-act="rainLoad">☁️ Ver estimada y pronóstico</button></div><p class="muted">También podés registrar lo que llovió de verdad sin conexión con el botón de arriba.</p>`; return; }
+  const days = []; for (let d = r.from; d <= r.to; d = addDays(d, 1)) { days.push(d); if (days.length > 400) break; }
+  let estPast = 0, realSum = 0, estOnReal = 0, nReal = 0;
+  days.forEach(d => { const e = r.data[d] ? r.data[d].mm : null, rl = realFor(r.lotId, d); if (d <= today && e != null) estPast += e; if (rl != null) { realSum += rl; nReal++; if (e != null) estOnReal += e; } });
+  const f7 = [1, 2, 3, 4, 5, 6, 7].map(i => r.data[addDays(today, i)]).filter(Boolean), f7mm = f7.reduce((s, x) => s + (x.mm || 0), 0);
+  const maxV = Math.max(10, ...days.map(d => Math.max((r.data[d] && r.data[d].mm) || 0, realFor(r.lotId, d) || 0)));
+  const CW = 340, CH = 120, bw = Math.max(1.5, (CW - 24) / days.length);
+  const bars = days.map((d, i) => { const e = (r.data[d] && r.data[d].mm) || 0, rl = realFor(r.lotId, d), x = 20 + i * bw, fut = d > today;
+    return `${e ? `<rect x="${x.toFixed(1)}" y="${(CH - 14 - e / maxV * (CH - 24)).toFixed(1)}" width="${Math.max(1, bw - .6).toFixed(1)}" height="${(e / maxV * (CH - 24)).toFixed(1)}" fill="${fut ? '#90caf9' : '#b0bec5'}"/>` : ''}${rl ? `<rect x="${(x + bw * .25).toFixed(1)}" y="${(CH - 14 - rl / maxV * (CH - 24)).toFixed(1)}" width="${Math.max(1, bw * .5).toFixed(1)}" height="${(rl / maxV * (CH - 24)).toFixed(1)}" fill="#1565c0"/>` : ''}`; }).join('');
+  const ti = days.indexOf(today), todayLine = ti >= 0 ? `<line x1="${20 + ti * bw + bw / 2}" x2="${20 + ti * bw + bw / 2}" y1="4" y2="${CH - 14}" stroke="#e65100" stroke-dasharray="3 3"/>` : '';
+  const rows = days.slice().reverse().slice(0, 150).map(d => { const e = r.data[d], rl = realFor(r.lotId, d), fut = d > today;
+    return `<tr class="${fut ? 'fut' : d === today ? 'today' : ''}"><td>${fmtD(d).slice(0, 5)}${fut ? ' ⏩' : ''}</td><td>${e && e.mm != null ? e.mm.toFixed(1) : '—'}${fut && e && e.p != null ? ` <span class="muted">${e.p}%</span>` : ''}</td><td>${fut ? '' : `<input type="number" inputmode="decimal" step="any" min="0" value="${rl ?? ''}" placeholder="mm" data-chg="realRain" data-d="${d}">`}</td></tr>`; }).join('');
+  c.innerHTML = head + `${r.err ? `<div class="warn">${esc(r.err)}</div>` : ''}
+  <div class="stats"><div class="stat"><b>${estPast.toFixed(0)}</b><small>mm estimados (hasta hoy)</small></div><div class="stat"><b style="color:var(--bl)">${realSum.toFixed(0)}</b><small>mm reales (${nReal} días)</small></div><div class="stat"><b>${f7mm.toFixed(0)}</b><small>mm próx. 7 días</small></div></div>
+  ${nReal >= 3 && estOnReal > 0 ? `<p class="muted">En los ${nReal} días que cargaste, el modelo estimó ${estOnReal.toFixed(0)} mm y cayeron ${realSum.toFixed(0)} mm (${realSum >= estOnReal ? 'subestima' : 'sobrestima'} ${Math.abs((realSum / estOnReal - 1) * 100).toFixed(0)}%).</p>` : ''}
+  <div class="card"><svg viewBox="0 0 ${CW} ${CH}" width="100%"><line x1="20" x2="${CW - 4}" y1="${CH - 14}" y2="${CH - 14}" stroke="#c4cbc2"/><text x="2" y="12" font-size="10" fill="#6b7a6e">${maxV.toFixed(0)}</text>${bars}${todayLine}<text x="20" y="${CH - 2}" font-size="10" fill="#6b7a6e">${fmtD(days[0]).slice(0, 5)}</text><text x="${CW - 4}" y="${CH - 2}" font-size="10" text-anchor="end" fill="#6b7a6e">${fmtD(days[days.length - 1]).slice(0, 5)}</text></svg>
+  <div class="muted">▮ gris/celeste: estimada o pronóstico · <span style="color:var(--bl)">▮ azul: real</span></div></div>
+  <table><tr><th>Día</th><th>Estimada mm</th><th>Real mm</th></tr>${rows}</table>
+  <p class="muted">Estimación: modelo Open-Meteo (~10–25 km). La lluvia real que cargues para <b>${esc(l.nombre)}</b> es la que cuenta; si cargás para "Todos los lotes", vale para cualquiera que no tenga dato propio.</p>`;
+}
+function rainForm() {
+  formModal('Registrar lluvia', `<div class="g2"><div><label>Fecha</label><input type="date" name="fecha" value="${iso(new Date())}" required></div><div><label>Milímetros</label><input type="number" inputmode="decimal" step="any" min="0" name="mm" required autofocus></div></div>
+  <label>Vale para</label><select name="lotId"><option value="all">Todos los lotes</option>${DB.lotes.map(l => `<option value="${l.id}" ${l.id === ui.rain.lotId ? '' : ''}>${esc(l.nombre)}</option>`).join('')}</select>
+  <label>Nota</label><input name="notas" placeholder="Opcional">`, d => {
+    DB.lluvias = DB.lluvias.filter(x => !(x.fecha === d.fecha && x.lotId === d.lotId));
+    DB.lluvias.push({ id: uid(), lotId: d.lotId, fecha: d.fecha, mm: +d.mm, notas: d.notas.trim() }); save(); closeModal(); render(); toast('Lluvia registrada');
+  });
+}
+
+/* ===== MÁS ===== */
+function rMas(c) {
+  const lb = DB.meta.lastBackup;
+  c.innerHTML = `<h2>Respaldo y datos</h2>
+  <div class="card"><b>Tus datos viven en este navegador.</b> <span class="muted">Si borrás los datos de Safari/Chrome o pasan semanas sin abrir la página en iPhone, se pueden perder. Hacé un respaldo seguido y guardalo en Archivos.</span>
+  <div class="kv" style="margin-top:6px">Último respaldo: ${lb ? fmtD(lb) : 'nunca'}</div>
+  <div class="row"><button class="btn p" data-act="backup">💾 Descargar respaldo</button><button class="btn" data-act="restore">📥 Restaurar</button></div></div>
+  <h3>Exportar tablas (Excel)</h3>
+  <div class="row"><button class="btn" data-act="csvCamp">Campañas .csv</button><button class="btn" data-act="csvRain">Lluvias .csv</button></div>
+  <h3>Cómo se instala</h3><p class="muted">En iPhone: abrí la página en Safari → Compartir → <b>Agregar a pantalla de inicio</b>. Así se abre como una app y el navegador la cuida mejor.</p>
+  <h3>Fuentes de datos</h3><p class="muted">Imágenes: Sentinel-2 L2A (Copernicus/ESA) vía Earth Search (AWS), gratis y sin cuenta, ~10 m, cada ~5 días. Mapa base: Esri World Imagery. Lluvia estimada y pronóstico: Open-Meteo. Superficie calculada sobre el polígono (puede diferir un poco de la que mide el dron).</p>
+  <h3>Zona de riesgo</h3><div class="row"><button class="btn d" data-act="wipe">Borrar todos los datos</button></div>
+  <p class="muted">${DB.lotes.length} lotes · ${DB.campanas.length} registros de campaña · ${DB.lluvias.length} lluvias cargadas.</p>`;
+}
+function backup() { DB.meta.lastBackup = iso(new Date()); save(); downloadFile(`agrolotes-respaldo-${DB.meta.lastBackup}.json`, JSON.stringify({ app: 'agrolotes', v: 1, ...DB }), 'application/json'); toast('Respaldo descargado: guardalo en Archivos'); render(); }
+function restoreBackup(j) {
+  if (!confirm(`Restaurar respaldo con ${j.lotes.length} lotes y ${(j.campanas || []).length} registros? Reemplaza lo que hay ahora.`)) return;
+  DB = Object.assign({ lotes: [], campanas: [], lluvias: [], meta: {} }, j); delete DB.app; delete DB.v; save(); ui.lotId = null; clearOverlay(); drawLots(); fitLots(); render(); toast('Respaldo restaurado');
+}
+const csvEsc = v => { v = v == null ? '' : String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+function csv(rows) { return '\ufeff' + rows.map(r => r.map(csvEsc).join(';')).join('\r\n'); }
+
+/* ---------- acciones ---------- */
+const ACT = {
+  closeModal, sheetCycle() { ui.sheet = { min: 'mid', mid: 'max', max: 'min' }[ui.sheet]; applySheet(); },
+  baseToggle() { map.removeLayer(base); base = base === esri ? osm : esri; base.addTo(map); base.bringToBack(); },
+  locate() { if (!navigator.geolocation) return toast('Sin geolocalización'); navigator.geolocation.getCurrentPosition(p => { const ll = [p.coords.latitude, p.coords.longitude]; if (locMarker) map.removeLayer(locMarker); locMarker = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 3, fillColor: '#1e88e5', fillOpacity: 1 }).addTo(map); map.setView(ll, 16); }, () => toast('No pude obtener tu ubicación')); },
+  fitAll() { fitLots(); },
+  import() { const f = $('#file'); f.value = ''; f.click(); },
+  draw: startDraw,
+  drawUndo() { if (ui.drawing) { ui.drawing.pop(); redrawDraft(); } },
+  drawCancel() { endDraw(); ui.sheet = 'mid'; applySheet(); },
+  drawFinish() {
+    const p = ui.drawing; if (!p || p.length < 3) return toast('Marcá al menos 3 esquinas');
+    const ring = p.map(ll => [ll[1], ll[0]]); const ha = areaHa(ring);
+    ui.sheet = 'mid'; applySheet();
+    formModal('Nuevo lote', `<p class="muted">Superficie: <b>${ha.toFixed(2)} ha</b></p><label>Nombre</label><input name="nombre" required autofocus><label>Notas</label><input name="notas">`, d => {
+      const l = { id: uid(), nombre: d.nombre.trim(), ring, color: COLORS[DB.lotes.length % COLORS.length], notas: d.notas.trim() };
+      DB.lotes.push(l); save(); endDraw(); closeModal(); drawLots(); selectLot(l.id); toast('Lote creado');
+    });
+  },
+  pickLot(el) { selectLot(el.dataset.id); },
+  goSat(el) { ui.tab = 'sat'; selectLot(el.dataset.id, false); render(); },
+  editLot(el) {
+    const l = lot(el.dataset.id);
+    formModal('Editar lote', `<label>Nombre</label><input name="nombre" value="${esc(l.nombre)}" required><label>Notas</label><input name="notas" value="${esc(l.notas || '')}">`, d => { l.nombre = d.nombre.trim(); l.notas = d.notas.trim(); save(); closeModal(); drawLots(); render(); });
+  },
+  delLot(el) {
+    const l = lot(el.dataset.id); if (!confirm(`¿Borrar "${l.nombre}" con sus registros de campaña y lluvia?`)) return;
+    DB.lotes = DB.lotes.filter(x => x.id !== l.id); DB.campanas = DB.campanas.filter(x => x.lotId !== l.id); DB.lluvias = DB.lluvias.filter(x => x.lotId !== l.id);
+    ui.lotId = null; clearOverlay(); save(); drawLots(); render();
+  },
+  satSearch, satLoad(el) { loadScene(el.dataset.date); },
+  satMode(el) { ui.sat.mode = el.dataset.m; showOverlay(); render(); },
+  satRel(el) { ui.sat.rel = el.dataset.r === '1'; showOverlay(); render(); },
+  curve: buildCurve,
+  addCamp() { campForm(); }, editCamp(el) { campForm(DB.campanas.find(x => x.id === el.dataset.id)); },
+  delCamp(el) { if (confirm('¿Borrar este registro?')) { DB.campanas = DB.campanas.filter(x => x.id !== el.dataset.id); save(); closeModal(); render(); } },
+  rainLoad: loadRain, addRain: rainForm,
+  rainQuick(el) {
+    const r = ui.rain, t = iso(new Date());
+    if (el.dataset.d === 'siembra') { const cr = lastCrop(r.lotId); if (!cr || !cr.fechaSiembra) return toast('Este lote no tiene fecha de siembra cargada'); r.from = cr.fechaSiembra; r.to = cr.fechaCosecha && cr.fechaCosecha > cr.fechaSiembra ? cr.fechaCosecha : addDays(t, 10); }
+    else { r.from = addDays(t, -(+el.dataset.d)); r.to = addDays(t, 10); }
+    r.data = null; loadRain();
+  },
+  backup, restore() { const f = $('#file'); f.value = ''; f.click(); },
+  csvCamp() { downloadFile('campanas.csv', csv([['Lote', 'Campaña', 'Cultivo', 'Variedad', 'Siembra', 'Cosecha', 'Rinde kg/ha', 'Humedad %', 'ha', 'Observaciones'], ...DB.campanas.map(r => [lotName(r.lotId), r.campania, r.cultivo, r.variedad, r.fechaSiembra, r.fechaCosecha, r.rinde == null ? '' : String(r.rinde).replace('.', ','), r.humedad == null ? '' : String(r.humedad).replace('.', ','), lot(r.lotId) ? areaHa(lot(r.lotId).ring).toFixed(2).replace('.', ',') : '', r.notas])]), 'text/csv'); },
+  csvRain() { downloadFile('lluvias.csv', csv([['Fecha', 'Lote', 'mm', 'Nota'], ...DB.lluvias.slice().sort((a, b) => a.fecha.localeCompare(b.fecha)).map(x => [x.fecha, lotName(x.lotId), String(x.mm).replace('.', ','), x.notas])]), 'text/csv'); },
+  wipe() { if (confirm('¿Borrar TODO? No se puede deshacer. Hacé un respaldo antes.') && confirm('Segunda confirmación: borrar todos los datos.')) { DB = { lotes: [], campanas: [], lluvias: [], meta: {} }; NDVI = {}; save(); saveN(); ui.lotId = null; clearOverlay(); drawLots(); render(); } }
+};
+document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (!el) return; const f = ACT[el.dataset.act]; if (f) { e.stopPropagation(); f(el, e); } });
+document.addEventListener('change', e => {
+  const t = e.target, k = t.dataset.chg; if (!k) return; const s = ui.sat, r = ui.rain;
+  switch (k) {
+    case 'satLot': selectLot(t.value, true); break;
+    case 'satFrom': s.from = t.value; break; case 'satTo': s.to = t.value; break;
+    case 'satCloud': s.maxCloud = +t.value; break;
+    case 'satQuick': { if (!t.value) break; const cr = lastCrop(ui.lotId); s.to = iso(new Date()); s.from = t.value === 'siembra' ? cr.fechaSiembra : addDays(s.to, -(+t.value)); render(); break; }
+    case 'satOp': s.opacity = t.value / 100; if (overlay) overlay.setOpacity(s.opacity); break;
+    case 'cFlot': ui.cFlot = t.value; render(); break; case 'cFcamp': ui.cFcamp = t.value; render(); break;
+    case 'rainLot': r.lotId = t.value; r.data = null; selectLot(t.value, true); ui.tab = 'rain'; loadRain(); break;
+    case 'rainFrom': r.from = t.value; r.data = null; loadRain(); break;
+    case 'rainTo': r.to = t.value; render(); break;
+    case 'realRain': setReal(r.lotId, t.dataset.d, t.value.trim()); render(); break;
+  }
+});
+$('#file').addEventListener('change', e => { if (e.target.files.length) importFiles(Array.from(e.target.files)); });
+
+/* ---------- arranque ---------- */
+drawLots(); if (DB.lotes.length) fitLots(); render(); applySheet();
+</script>
+</body>
+</html>
