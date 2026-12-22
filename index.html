@@ -128,6 +128,38 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
 const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
 
+/* ---------- sincronización: fusión por registro (pura) ---------- */
+const SYNC_COLS = ['lotes', 'campanas', 'lluvias', 'suelos', 'fertil'];
+const TOMB_DIAS = 180;
+function b64enc(str) { const b = new TextEncoder().encode(str); let t = ''; for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(t); }
+function b64dec(str) { const t = atob(String(str).replace(/\s/g, '')); const b = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i); return new TextDecoder().decode(b); }
+// L = datos locales, R = datos remotos. Gana el registro con _u (última edición) más reciente. Los borrados viajan como "lápidas" en meta.del.
+function syncMerge(L, R, now) {
+  const dl = {};
+  [R, L].forEach(S => { const d = (S && S.meta && S.meta.del) || {}; for (const k in d) dl[k] = Math.max(dl[k] || 0, d[k]); });
+  const out = { meta: {} };
+  SYNC_COLS.forEach(c => {
+    const m = new Map();
+    ((R && R[c]) || []).forEach(x => { if (x && x.id) m.set(x.id, x); });
+    ((L && L[c]) || []).forEach(x => { if (!x || !x.id) return; const o = m.get(x.id); if (!o || (x._u || 0) >= (o._u || 0)) m.set(x.id, x); });
+    const arr = [];
+    m.forEach((x, id) => { const t = dl[id]; if (t && (x._u || 0) <= t) return; if (t) delete dl[id]; arr.push(x); });
+    out[c] = arr;
+  });
+  for (const k in dl) if (now - dl[k] > TOMB_DIAS * 864e5) delete dl[k];
+  const lu = (L && L.meta && L.meta.coefU) || 0, ru = (R && R.meta && R.meta.coefU) || 0;
+  out.coef = lu >= ru ? ((L && L.coef) || null) : ((R && R.coef) || null);
+  if (lu === 0 && ru === 0 && !out.coef) out.coef = null;
+  out.meta.coefU = Math.max(lu, ru); out.meta.del = dl;
+  return out;
+}
+function syncPayload(M) {
+  const o = { app: 'agrolotes', v: 2 };
+  SYNC_COLS.forEach(c => { o[c] = (M[c] || []).slice().sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0); });
+  o.coef = M.coef || null; o.meta = { del: M.meta.del || {}, coefU: M.meta.coefU || 0 };
+  return JSON.stringify(o);
+}
+
 /* ---------- geometría ---------- */
 function areaHa(ring) {
   const R = 6378137; let s = 0;
@@ -503,7 +535,19 @@ let NDVI = {};
 try { const d = JSON.parse(localStorage.getItem(KEY)); if (d) DB = Object.assign(DB, d); } catch (e) { }
 ensureDB();
 try { NDVI = JSON.parse(localStorage.getItem(KEYN)) || {}; } catch (e) { }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { toast('No se pudo guardar: almacenamiento lleno'); } }
+function persist() { try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { toast('No se pudo guardar: almacenamiento lleno'); } }
+/* sello de edición por registro (_u) y lápidas de borrado, para poder fusionar entre aparatos */
+let SNAP = {};
+const skey = x => JSON.stringify(x, (k, v) => k === '_u' ? undefined : v);
+function snapBuild() { SNAP = {}; SYNC_COLS.forEach(c => DB[c].forEach(x => { if (!x.id) x.id = uid(); SNAP[c + ':' + x.id] = skey(x); })); SNAP.coef = JSON.stringify(DB.coef || null); }
+function stamp() {
+  const now = Date.now(), seen = new Set();
+  SYNC_COLS.forEach(c => DB[c].forEach(x => { if (!x.id) x.id = uid(); const k = c + ':' + x.id; seen.add(k); const v = skey(x); if (SNAP[k] !== v) { x._u = now; SNAP[k] = v; } }));
+  Object.keys(SNAP).forEach(k => { if (k === 'coef' || seen.has(k)) return; DB.meta.del = DB.meta.del || {}; DB.meta.del[k.slice(k.indexOf(':') + 1)] = now; delete SNAP[k]; });
+  const cs = JSON.stringify(DB.coef || null); if (SNAP.coef !== cs) { SNAP.coef = cs; DB.meta.coefU = now; }
+}
+function save() { stamp(); persist(); schedSync(); }
+snapBuild();
 function saveN() { try { localStorage.setItem(KEYN, JSON.stringify(NDVI)); } catch (e) { } }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 
@@ -1049,13 +1093,115 @@ async function importCSV(kind, file) {
   openModal(`<h2>Importación lista</h2><p><b>${ok}</b> filas importadas${dup ? `, ${dup} ya estaban` : ''}${mal ? `, ${mal} con datos incompletos` : ''}.</p>${sin.size ? `<div class="warn">No encontré estos lotes (el nombre tiene que ser igual al de la app): <b>${[...sin].map(esc).join(', ')}</b></div>` : ''}<div class="row"><button class="btn p" data-act="closeModal">Listo</button></div>`);
 }
 
+
+/* ===== SINCRONIZACIÓN CON GITHUB (repo privado) ===== */
+const SKEY = 'agrolotes_sync_v1';
+let SYNC = {}; try { SYNC = JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { }
+const sync = { busy: false, again: false, err: '', t: SYNC.last || 0, timer: null };
+const syncOn = () => !!(SYNC.token && SYNC.repo);
+function saveSyncCfg() { try { localStorage.setItem(SKEY, JSON.stringify(SYNC)); } catch (e) { } }
+const ghHeaders = (accept) => ({ 'Authorization': 'Bearer ' + SYNC.token, 'Accept': accept || 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' });
+const ghUrl = () => `https://api.github.com/repos/${SYNC.repo}/contents/${SYNC.path.split('/').map(encodeURIComponent).join('/')}`;
+function ghErr(r, what) {
+  const e = new Error(r.status === 401 ? 'El token no sirve o venció. Generá uno nuevo y reconectá.'
+    : r.status === 403 ? 'GitHub rechazó el acceso. Revisá que el token tenga permiso "Contents: lectura y escritura" sobre este repo (o esperá un rato si hiciste muchas consultas).'
+    : r.status === 404 ? 'No encuentro el repo. Revisá usuario/repo y que el token tenga acceso a ese repo.'
+    : `GitHub respondió ${r.status} al ${what}.`); e.status = r.status; return e;
+}
+async function ghGet() {
+  const u = ghUrl() + '?t=' + Date.now();
+  const r = await fetch(u, { headers: ghHeaders(), cache: 'no-store' });
+  if (r.status === 404) return null;
+  if (!r.ok) throw ghErr(r, 'leer');
+  const j = await r.json(); let text;
+  if (j.encoding === 'base64' && typeof j.content === 'string' && j.content.length) text = b64dec(j.content);
+  else { const r2 = await fetch(u, { headers: ghHeaders('application/vnd.github.raw+json'), cache: 'no-store' }); if (!r2.ok) throw ghErr(r2, 'leer'); text = await r2.text(); }
+  return { sha: j.sha, text };
+}
+async function ghPut(text, sha) {
+  const r = await fetch(ghUrl(), { method: 'PUT', headers: { ...ghHeaders(), 'Content-Type': 'application/json' }, cache: 'no-store',
+    body: JSON.stringify({ message: 'AgroLotes ' + new Date().toISOString().slice(0, 16).replace('T', ' '), content: b64enc(text), sha: sha || undefined }) });
+  if (r.status === 409 || r.status === 422) return 'conflict';
+  if (!r.ok) throw ghErr(r, 'guardar');
+  return 'ok';
+}
+const syncedSig = () => JSON.stringify([SYNC_COLS.map(c => DB[c].map(skey)), DB.coef || null]);
+function applyMerged(M) {
+  const before = syncedSig();
+  SYNC_COLS.forEach(c => { DB[c] = M[c]; });
+  DB.coef = M.coef; DB.meta.del = M.meta.del; DB.meta.coefU = M.meta.coefU;
+  const changed = before !== syncedSig();
+  snapBuild(); persist();
+  return changed;
+}
+async function doSync(manual) {
+  if (!syncOn()) return false;
+  if (sync.busy) { sync.again = true; return false; }
+  sync.busy = true; sync.again = false; sync.err = ''; if (ui.tab === 'mas') render();
+  let ok = false, pulled = false;
+  try {
+    for (let i = 0; i < 4; i++) {
+      const rm = await ghGet();
+      let R = {};
+      if (rm && rm.text.trim()) { try { R = JSON.parse(rm.text); } catch (e) { throw new Error('El archivo de datos en GitHub está dañado. Revisalo en el repo (historial de versiones) antes de seguir.'); } }
+      stamp();
+      const M = syncMerge(DB, R, Date.now());
+      const hadLots = DB.lotes.length;
+      if (applyMerged(M)) {
+        pulled = true;
+        if (ui.lotId && !lot(ui.lotId)) ui.lotId = null;
+        clearOverlay(); drawLots(); if (!hadLots && DB.lotes.length) fitLots();
+      }
+      const text = syncPayload(M);
+      if (rm && rm.text === text) { ok = true; break; }
+      if (await ghPut(text, rm && rm.sha) === 'ok') { ok = true; break; }
+    }
+    if (!ok) throw new Error('No pude guardar: otro aparato estaba sincronizando a la vez. Probá de nuevo.');
+    sync.t = Date.now(); SYNC.last = sync.t; saveSyncCfg();
+  } catch (e) {
+    sync.err = (e instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(e.message)) ? 'Sin conexión. Se sincroniza solo cuando vuelva internet.' : e.message;
+    if (manual || !(e instanceof TypeError)) toast('☁️ ' + sync.err, 5000);
+  }
+  sync.busy = false;
+  if (ok && pulled) toast('☁️ Datos actualizados desde la nube');
+  else if (ok && manual) toast('☁️ Todo sincronizado');
+  if (pulled || ui.tab === 'mas') render();
+  if (sync.again && ok) setTimeout(() => doSync(), 300);
+  return ok;
+}
+function schedSync() { if (!syncOn()) return; clearTimeout(sync.timer); sync.timer = setTimeout(() => doSync(), 2500); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && syncOn() && Date.now() - sync.t > 30000) doSync(); });
+window.addEventListener('online', () => { if (syncOn()) doSync(); });
+function rSync() {
+  const hora = sync.t ? new Date(sync.t).toLocaleString('es-UY', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'todavía no';
+  if (syncOn()) return `<div class="card"><b>☁️ Sincronización activa</b> <span class="muted">· ${esc(SYNC.repo)}</span>
+    <div class="kv" style="margin-top:6px">${sync.busy ? 'Sincronizando…' : 'Última vez: ' + hora}</div>
+    ${sync.err ? `<div class="kv" style="color:#c62828">⚠️ ${esc(sync.err)}</div>` : ''}
+    <p class="muted">Se sincroniza sola al abrir la app, al volver a ella y unos segundos después de cada cambio. Lotes, campañas, lluvias, suelos y fertilizaciones se comparten; las imágenes y el NDVI no (cada aparato las recalcula).</p>
+    <div class="row"><button class="btn p" data-act="syncNow">🔄 Sincronizar ahora</button><button class="btn" data-act="syncOff">Desconectar</button></div></div>`;
+  return `<div class="card"><b>☁️ Sincronizar celular y compu</b>
+    <p class="muted">Guarda tus datos en un repositorio <b>privado</b> tuyo de GitHub y todos tus aparatos ven lo mismo. Configuración de una sola vez en cada aparato.</p>
+    <details><summary><b>Cómo prepararlo (5 pasos)</b></summary><ol class="muted" style="padding-left:18px;margin:6px 0">
+    <li>En GitHub: <b>New repository</b>, nombre por ejemplo <i>agrolotes-datos</i>, marcá <b>Private</b> y <b>Add a README</b>.</li>
+    <li>Tu foto → <b>Settings</b> → <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b> → <b>Generate new token</b>.</li>
+    <li><b>Repository access</b>: Only select repositories → elegí ese repo. <b>Permissions</b> → Repository permissions → <b>Contents: Read and write</b>. Vencimiento: el más largo que deje.</li>
+    <li>Copiá el token (empieza con <i>github_pat_</i>) y pegalo acá abajo. Escribilo solo en esta app, no se lo mandes a nadie.</li>
+    <li>En el otro aparato repetí solo este paso: mismo repo y mismo token.</li></ol></details>
+    <label class="muted">Usuario/repo (ej. ricardo/agrolotes-datos)</label><input id="sy_repo" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="usuario/repo" value="${esc(SYNC.repo || '')}">
+    <label class="muted">Token de GitHub</label><input id="sy_tok" type="password" autocomplete="off" placeholder="github_pat_…">
+    <label class="muted">Archivo</label><input id="sy_path" autocapitalize="off" spellcheck="false" value="${esc(SYNC.path || 'datos-agrolotes.json')}">
+    ${sync.err ? `<div class="kv" style="color:#c62828">⚠️ ${esc(sync.err)}</div>` : ''}
+    <div class="row"><button class="btn p" data-act="syncConnect">Conectar y sincronizar</button></div></div>`;
+}
+
 /* ===== MÁS ===== */
 function rMas(c) {
   const lb = DB.meta.lastBackup;
   c.innerHTML = `<h2>Funciones</h2>
   <label style="display:flex;gap:8px;align-items:center;color:var(--tx);margin:6px 0 0"><input type="checkbox" data-chg="zonasToggle" ${DB.meta.zonas !== false ? 'checked' : ''}> Zonas de manejo (3 zonas por lote, en Satélite)</label>
+  <h2 style="margin-top:18px">Sincronización</h2>${rSync()}
   <h2 style="margin-top:18px">Respaldo y datos</h2>
-  <div class="card"><b>Tus datos viven en este navegador.</b> <span class="muted">Si borrás los datos de Safari/Chrome o pasan semanas sin abrir la página en iPhone, se pueden perder. Hacé un respaldo seguido y guardalo en Archivos.</span>
+  <div class="card"><b>Tus datos viven en este navegador${syncOn() ? ' (y en tu repo de GitHub)' : ''}.</b> <span class="muted">Si borrás los datos de Safari/Chrome o pasan semanas sin abrir la página en iPhone, se pueden perder. Hacé un respaldo seguido y guardalo en Archivos.</span>
   <div class="kv" style="margin-top:6px">Último respaldo: ${lb ? fmtD(lb) : 'nunca'}</div>
   <div class="row"><button class="btn p" data-act="backup">💾 Descargar respaldo</button><button class="btn" data-act="restore">📥 Restaurar</button></div></div>
   <h3>Exportar tablas (Excel)</h3>
@@ -1068,8 +1214,8 @@ function rMas(c) {
 }
 function backup() { DB.meta.lastBackup = iso(new Date()); save(); downloadFile(`agrolotes-respaldo-${DB.meta.lastBackup}.json`, JSON.stringify({ app: 'agrolotes', v: 1, ...DB }), 'application/json'); toast('Respaldo descargado: guardalo en Archivos'); render(); }
 function restoreBackup(j) {
-  if (!confirm(`Restaurar respaldo con ${j.lotes.length} lotes y ${(j.campanas || []).length} registros? Reemplaza lo que hay ahora.`)) return;
-  DB = Object.assign({ lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], coef: null, meta: {} }, j); delete DB.app; delete DB.v; ensureDB(); save(); ui.lotId = null; clearOverlay(); drawLots(); fitLots(); render(); toast('Respaldo restaurado');
+  if (!confirm(`Restaurar respaldo con ${j.lotes.length} lotes y ${(j.campanas || []).length} registros? Reemplaza lo que hay ahora${syncOn() ? ' (y también en tus otros aparatos al sincronizar)' : ''}.`)) return;
+  DB = Object.assign({ lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], coef: null, meta: {} }, j); delete DB.app; delete DB.v; ensureDB(); { const n = Date.now(), d = DB.meta.del || {}; SYNC_COLS.forEach(c => DB[c].forEach(x => { x._u = n; delete d[x.id]; })); DB.meta.del = d; DB.meta.coefU = n; } save(); ui.lotId = null; clearOverlay(); drawLots(); fitLots(); render(); toast('Respaldo restaurado');
 }
 const csvEsc = v => { v = v == null ? '' : String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
 function csv(rows) { return '\ufeff' + rows.map(r => r.map(csvEsc).join(';')).join('\r\n'); }
@@ -1120,7 +1266,7 @@ const ACT = {
   backup, restore() { const f = $('#file'); f.value = ''; f.click(); },
   csvCamp() { downloadFile('campanas.csv', csv([['Lote', 'Campaña', 'Cultivo', 'Variedad', 'Siembra', 'Cosecha', 'Rinde kg/ha', 'Humedad %', 'ha', 'Observaciones'], ...DB.campanas.map(r => [lotName(r.lotId), r.campania, r.cultivo, r.variedad, r.fechaSiembra, r.fechaCosecha, r.rinde == null ? '' : String(r.rinde).replace('.', ','), r.humedad == null ? '' : String(r.humedad).replace('.', ','), lot(r.lotId) ? lotHa(lot(r.lotId)).toFixed(2).replace('.', ',') : '', r.notas])]), 'text/csv'); },
   csvRain() { downloadFile('lluvias.csv', csv([['Fecha', 'Lote', 'mm', 'Nota'], ...DB.lluvias.slice().sort((a, b) => a.fecha.localeCompare(b.fecha)).map(x => [x.fecha, lotName(x.lotId), String(x.mm).replace('.', ','), x.notas])]), 'text/csv'); },
-  wipe() { if (confirm('¿Borrar TODO? No se puede deshacer. Hacé un respaldo antes.') && confirm('Segunda confirmación: borrar todos los datos.')) { DB = { lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], coef: null, meta: {} }; NDVI = {}; save(); saveN(); ui.lotId = null; clearOverlay(); drawLots(); render(); } }
+  wipe() { if (confirm('¿Borrar TODO? No se puede deshacer.' + (syncOn() ? ' Con la sincronización activa también se borra en tus otros aparatos.' : '') + ' Hacé un respaldo antes.') && confirm('Segunda confirmación: borrar todos los datos.')) { DB = { lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], coef: null, meta: {} }; NDVI = {}; save(); saveN(); ui.lotId = null; clearOverlay(); drawLots(); render(); } }
 };
 Object.assign(ACT, {
   histRun, histShow: showHist, histCancel() { ui.sat.cancel = true; toast('Cancelando…'); },
@@ -1147,6 +1293,16 @@ Object.assign(ACT, {
   delFert(el) { if (confirm('¿Borrar esta fertilización?')) { DB.fertil = DB.fertil.filter(x => x.id !== el.dataset.id); save(); closeModal(); render(); } },
   sueloVar(el) { ui.sl.v = el.dataset.v; render(); },
   coefReset() { if (confirm('¿Volver a los coeficientes originales?')) { DB.coef = null; save(); render(); } },
+  syncNow() { doSync(true); },
+  async syncConnect() {
+    const repo = ($('#sy_repo').value || '').trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, ''), tok = ($('#sy_tok').value || '').trim(), path = ($('#sy_path').value || '').trim() || 'datos-agrolotes.json';
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return toast('Escribí el repo como usuario/repo');
+    if (!tok) return toast('Pegá el token de GitHub');
+    const prev = SYNC; SYNC = { repo, token: tok, path: path.replace(/^\/+/, ''), last: 0 };
+    toast('Conectando…'); const ok = await doSync(true);
+    if (!ok) { const err = sync.err; SYNC = prev; sync.err = err; render(); } else { saveSyncCfg(); render(); }
+  },
+  syncOff() { if (!confirm('¿Desconectar? Los datos quedan en este aparato y en GitHub; solo se deja de sincronizar.')) return; clearTimeout(sync.timer); SYNC = {}; try { localStorage.removeItem(SKEY); } catch (e) { } sync.t = 0; sync.err = ''; render(); toast('Sincronización desconectada'); },
   csvImp(el) { ui.csvKind = el.dataset.k; const f = $('#filecsv'); f.value = ''; f.click(); },
   csvTpl(el) { downloadFile(`plantilla-${el.dataset.k}.csv`, csv(CSV_TPL[el.dataset.k]), 'text/csv'); },
   csvSuelo() { downloadFile('suelos.csv', csv([CSV_TPL.suelo[0], ...DB.suelos.slice().sort((a, b) => a.fecha.localeCompare(b.fecha)).map(x => [lotName(x.lotId), x.fecha, x.prof, x.pBray, x.k, x.no3, x.s, x.mo, x.ph, x.notas].map(v => v == null ? '' : String(v).replace('.', ',')))]), 'text/csv'); },
@@ -1178,6 +1334,7 @@ $('#file').addEventListener('change', e => { if (e.target.files.length) importFi
 
 /* ---------- arranque ---------- */
 drawLots(); if (DB.lotes.length) fitLots(); render(); applySheet();
+if (syncOn()) doSync();
 </script>
 </body>
 </html>
