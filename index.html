@@ -131,7 +131,7 @@ const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(3
 const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
 
 /* ---------- sincronización: fusión por registro (pura) ---------- */
-const SYNC_COLS = ['lotes', 'campanas', 'lluvias', 'suelos', 'fertil'];
+const SYNC_COLS = ['lotes', 'campanas', 'lluvias', 'suelos', 'fertil', 'muestrasN'];
 const TOMB_DIAS = 180;
 function b64enc(str) { const b = new TextEncoder().encode(str); let t = ''; for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(t); }
 function b64dec(str) { const t = atob(String(str).replace(/\s/g, '')); const b = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i); return new TextDecoder().decode(b); }
@@ -154,6 +154,62 @@ function syncMerge(L, R, now) {
   if (lu === 0 && ru === 0 && !out.coef) out.coef = null;
   out.meta.coefU = Math.max(lu, ru); out.meta.del = dl;
   return out;
+}
+
+/* ---------- fenología por tiempo térmico + curvas de dilución de N ---------- */
+// Normales mensuales de temperatura media (°C, ene-dic) para el litoral oeste de Uruguay: aproximadas, solo respaldo cuando no hay datos reales ni pronóstico.
+const T_NORMAL = [24.5, 23.5, 21.5, 17.5, 14, 11, 10.5, 11.5, 13.5, 16.5, 20, 23];
+const tNormal = f => { const t = T_NORMAL[+f.slice(5, 7) - 1]; return { tn: t - 4.5, tx: t + 4.5 }; };
+// Maíz: base 8 °C, hojas con collar (dos Santos et al. 2022): 57,9 °Cd/hoja hasta ~9,8 hojas y 30,9 después. Emergencia ~80 °Cd (supuesto).
+// Trigo: base 0 °C, 100 °Cd por hoja (Haun); emergencia ~170 °Cd (ensayos FAgro: 145-193). El pasaje Haun -> Zadoks es aproximado.
+const FENO = { maiz: { base: 8, cap: 30, emerg: 80 }, trigo: { base: 0, cap: 99, emerg: 170 } };
+const EST = { maiz: ['V2', 'V4', 'V6', 'V8', 'V10', 'V12', 'V14'], trigo: ['Z1.3', 'Z2.2', 'Z2.5', 'Z3.0', 'Z3.2', 'Z3.3', 'Z3.9'] };
+const HAUN = { 'Z1.3': 3, 'Z2.2': 4, 'Z2.5': 5, 'Z3.0': 6.5, 'Z3.2': 7.5, 'Z3.3': 8, 'Z3.9': 9 };
+const maizTT = n => n <= 9.8 ? n * 57.9 : 9.8 * 57.9 + (n - 9.8) * 30.9;
+const maizHojas = tt => tt <= 9.8 * 57.9 ? tt / 57.9 : 9.8 + (tt - 9.8 * 57.9) / 30.9;
+const ttEst = (tipo, est) => tipo === 'maiz' ? (/^V\d+$/.test(est) ? maizTT(+est.slice(1)) : null) : (HAUN[est] != null ? HAUN[est] * 100 : null);
+const gddDia = (tn, tx, M) => Math.max(0, (Math.min(tx, M.cap) + Math.max(tn, M.base)) / 2 - M.base);
+// o = { tipo:'maiz'|'trigo', siembra, hoy, temps:{fecha:{tn,tx}}, obs:[{fecha,est}], etapas:[est...] }
+function fenoCalc(o) {
+  const M = FENO[o.tipo], ser = []; let acc = 0, f = o.siembra;
+  for (let i = 0; i < 420; i++) { const t = (o.temps && o.temps[f]) || tNormal(f); acc += gddDia(t.tn, t.tx, M); ser.push(acc); f = addDays(f, 1); }
+  const idx = fecha => Math.max(0, Math.min(ser.length - 1, daysBetween(o.siembra, fecha)));
+  let anc = { tt: 0, off: 0, i: 0, fecha: o.siembra, est: null };
+  const obs = (o.obs || []).filter(x => x.fecha >= o.siembra && ttEst(o.tipo, x.est) != null).sort((a, b) => a.fecha.localeCompare(b.fecha));
+  if (obs.length) { const u = obs[obs.length - 1], real = M.emerg + ttEst(o.tipo, u.est); anc = { tt: real, off: real - ser[idx(u.fecha)], i: idx(u.fecha), fecha: u.fecha, est: u.est }; }
+  const fechaDe = T => { for (let i = anc.i; i < ser.length; i++) if (ser[i] + anc.off >= T) return addDays(o.siembra, i); return null; };
+  const hoyI = idx(o.hoy), antes = o.hoy < o.siembra, ttHoy = antes ? null : ser[hoyI] + (o.hoy >= anc.fecha ? anc.off : 0) - M.emerg;
+  const etapas = (o.etapas || []).map(est => {
+    const E = ttEst(o.tipo, est); if (E == null) return { est, f1: null, f2: null, fecha: null, pasado: false };
+    const T = M.emerg + E, pasado = anc.est != null && T <= anc.tt;
+    if (pasado) return { est, T, f1: null, f2: null, fecha: null, pasado: true };
+    return { est, T, fecha: fechaDe(T), f1: fechaDe(anc.tt + (T - anc.tt) * 0.88), f2: fechaDe(anc.tt + (T - anc.tt) * 1.12), pasado: false };
+  });
+  let ahora = null;
+  if (ttHoy != null) ahora = ttHoy < 0 ? { antesEmerg: true } : (o.tipo === 'maiz' ? { hojas: maizHojas(ttHoy), est: 'V' + Math.floor(maizHojas(ttHoy)) } : { haun: ttHoy / 100 });
+  return { M, anc, etapas, ahora, ttHoy };
+}
+// Curvas críticas de dilución del N: Nc (% N) = a · MS^-b, MS en t/ha de materia seca aérea
+const NC = {
+  trigo: { n: 'Trigo (Justes et al., 1994)', a: 5.35, b: 0.442, wmin: 1.55, wmax: 12 },
+  maiz: { n: 'Maíz (Plénet y Lemaire, 2000)', a: 3.40, b: 0.37, wmin: 1, wmax: null },
+  canola: { n: 'Colza/canola (Colnenne et al., 1998)', a: 4.48, b: 0.25, wmin: 0.88, wmax: 6.3, bajo: 4.63 }
+};
+function nCurva(cultivo) {
+  if (/^Trigo/.test(cultivo)) return NC.trigo;
+  if (/^Cebada/.test(cultivo)) return Object.assign({ aprox: true }, NC.trigo, { n: 'Cebada (se usa la curva de trigo, aproximado)' });
+  if (/^Maíz/.test(cultivo)) return NC.maiz;
+  if (cultivo === 'Canola') return NC.canola;
+  return null;
+}
+function innCalc(cultivo, ms, n, est) {
+  const c = nCurva(cultivo); if (!c || !(ms > 0) || n == null || isNaN(n)) return null;
+  let nc, fuera = null;
+  if (ms < c.wmin) { nc = c.bajo != null ? c.bajo : c.a * Math.pow(c.wmin, -c.b); fuera = 'bajo'; }
+  else { nc = c.a * Math.pow(ms, -c.b); if (c.wmax && ms > c.wmax) fuera = 'alto'; }
+  const o = { c, nc, inn: n / nc, fuera, def: Math.max(0, ms * (nc - n) * 10) };
+  if (/^Trigo/.test(cultivo) && est === 'Z3.3') { const nc2 = 4.17 * Math.pow(ms, -0.31); o.alt = { nc: nc2, inn: n / nc2, crit: 1.24 }; }
+  return o;
 }
 function syncPayload(M) {
   const o = { app: 'agrolotes', v: 2 };
@@ -581,8 +637,8 @@ const KEY = 'agrolotes_v1', KEYN = 'agrolotes_ndvi_v1';
 const ZC = [[229, 57, 53], [253, 216, 53], [67, 160, 71]]; // zona baja, media, alta
 const COLORS = ['#ffca28', '#29b6f6', '#ef5350', '#ab47bc', '#26a69a', '#ff7043', '#9ccc65', '#ec407a'];
 const CULTIVOS = ['Trigo', 'Cebada', 'Canola', 'Avena', 'Soja 1ª', 'Soja 2ª', 'Maíz 1ª', 'Maíz 2ª', 'Sorgo', 'Girasol', 'Pastura', 'Otro'];
-let DB = { lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], coef: null, meta: {} };
-function ensureDB() { DB.lotes = DB.lotes || []; DB.campanas = DB.campanas || []; DB.lluvias = DB.lluvias || []; DB.suelos = DB.suelos || []; DB.fertil = DB.fertil || []; DB.meta = DB.meta || {}; DB.lotes.forEach(normLot); }
+let DB = { lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], muestrasN: [], coef: null, meta: {} };
+function ensureDB() { DB.lotes = DB.lotes || []; DB.campanas = DB.campanas || []; DB.lluvias = DB.lluvias || []; DB.suelos = DB.suelos || []; DB.fertil = DB.fertil || []; DB.muestrasN = DB.muestrasN || []; DB.meta = DB.meta || {}; DB.lotes.forEach(normLot); }
 let NDVI = {};
 try { const d = JSON.parse(localStorage.getItem(KEY)); if (d) DB = Object.assign(DB, d); } catch (e) { }
 ensureDB();
@@ -678,6 +734,7 @@ function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
   const c = $('#content'), top = c.scrollTop;
   ({ lotes: rLotes, sat: rSat, camp: rCamp, rain: rRain, suelo: rSuelo, mas: rMas })[ui.tab](c);
+  if (ui.tab === 'lotes') c.insertAdjacentHTML('afterbegin', alertBanner());
   c.scrollTop = top;
 }
 const lastCrop = id => DB.campanas.filter(r => r.lotId === id).sort((a, b) => (b.fechaSiembra || '').localeCompare(a.fechaSiembra || ''))[0];
@@ -1085,7 +1142,7 @@ function rSuelo(c) {
   c.innerHTML = `<h2>Suelo y nutrientes</h2>
   <label>Lote</label>${lotSelect(id, 'data-chg="sueloLot"')}
   <div class="row"><button class="btn p" data-act="addSuelo">+ Análisis de suelo</button><button class="btn p" data-act="addFert">+ Fertilización</button></div>
-  ${guiaCard(id)}
+  ${guiaCard(id)}${fenoCard(id)}
 
   <h3>Evolución en el suelo</h3>
   <div class="seg" style="flex-wrap:wrap">${Object.entries(SUELO_VARS).map(([k, a]) => `<button class="${k === v ? 'on' : ''}" data-act="sueloVar" data-v="${k}">${a[0]}</button>`).join('')}</div>
@@ -1111,6 +1168,142 @@ function rSuelo(c) {
   <table><tr><th>Cultivo</th><th>N</th><th>P</th><th>K</th><th>S</th></tr>${Object.keys(cf).map(k => `<tr><td>${esc(k)}</td>${['N', 'P', 'K', 'S'].map(n => `<td><input type="number" step="any" inputmode="decimal" value="${cf[k][n]}" data-chg="coefEdit" data-c="${esc(k)}" data-n="${n}" style="width:62px"></td>`).join('')}</tr>`).join('')}</table>
   <p class="muted">Fuentes: trigo, IPNI Cono Sur (humedad comercial); soja, maíz y girasol, Informaciones Agronómicas 44 (IPNI); sorgo, Ciência e Agrotecnologia (híbridos graníferos); cebada, canola y avena, calculados desde la tabla de Western Canada Fertilizer Association (Alberta Agriculture), la menos local de todas.</p>
   <div class="row"><button class="btn s d" data-act="coefReset">Volver a los valores originales</button></div></details>`;
+}
+
+/* ===== ESTADIO, ALERTAS DE MUESTREO E INN ===== */
+const PLAN_N = {
+  maiz: [
+    { est: 'V6', q: 'Nitrato en suelo 0-20 cm para decidir la refertilización (práctica en Uruguay). La planta todavía pesa menos de 1 t MS/ha: el INN no es confiable.' },
+    { est: 'V10', q: 'Planta entera: biomasa y %N para el INN. Ya hay más de 1 t MS/ha, donde la curva es válida. Último momento cómodo para N tardío.', inn: true },
+    { est: 'V12', q: 'Opcional: segundo INN para confirmar si el N aplicado alcanzó.', inn: true, opc: true }
+  ],
+  trigo: [
+    { est: 'Z2.2', q: 'Nitrato en suelo 0-20 cm (suficiencia ~15 ppm, INIA) y primera dosis de N.' },
+    { est: 'Z3.0', q: 'Fin de la ventana para el N temprano (INIA: aplicar hasta Z3.0).' },
+    { est: 'Z3.3', q: 'Planta entera: biomasa y %N para el INN (Fassana et al., 2022).', inn: true }
+  ],
+  cebada: [
+    { est: 'Z2.2', q: 'Nitrato en suelo 0-20 cm (suficiencia ~15 ppm, INIA) y primera dosis de N.' },
+    { est: 'Z3.0', q: 'Fin de la ventana para el N (en cebada el N tardío sube la proteína y perjudica la maltería).' }
+  ]
+};
+const cultivoTipo = c => /^Trigo/.test(c) ? 'trigo' : /^Cebada/.test(c) ? 'cebada' : /^Maíz/.test(c) ? 'maiz' : null;
+const fmtDM = d => d ? d.slice(8, 10) + '/' + d.slice(5, 7) : '—';
+const tempCache = {}, fenoSt = { busy: {}, tried: {} };
+const tKey = l => { const c = centroidRings(l.rings); return c.lat.toFixed(2) + ',' + c.lon.toFixed(2); };
+const tempsFor = l => { const c = tempCache[tKey(l)]; return c ? c.days : null; };
+async function fetchTemps(lat, lon, from) {
+  const key = lat.toFixed(2) + ',' + lon.toFixed(2), c = tempCache[key] || (tempCache[key] = { days: {}, fcT: 0, archFrom: null });
+  const today = iso(new Date()), put = j => j.daily.time.forEach((t, i) => { const tx = j.daily.temperature_2m_max[i], tn = j.daily.temperature_2m_min[i]; if (tx != null && tn != null) c.days[t] = { tx, tn }; });
+  if (Date.now() - c.fcT > 30 * 60e3) {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&daily=temperature_2m_max,temperature_2m_min&past_days=92&forecast_days=16&timezone=America%2FMontevideo`);
+    if (!r.ok) throw new Error('Temperaturas: HTTP ' + r.status); put(await r.json()); c.fcT = Date.now();
+  }
+  const cutoff = addDays(today, -92);
+  if (from < cutoff && !(c.archFrom && c.archFrom <= from)) {
+    const r = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&start_date=${from}&end_date=${addDays(cutoff, -1)}&daily=temperature_2m_max,temperature_2m_min&timezone=America%2FMontevideo`);
+    if (!r.ok) throw new Error('Temperaturas históricas: HTTP ' + r.status); put(await r.json()); c.archFrom = from;
+  }
+  return c.days;
+}
+function ensureTemps(l, from) {
+  if (!l || !from) return; const k = tKey(l), c = tempCache[k], now = Date.now();
+  const fresh = c && now - c.fcT < 30 * 60e3 && (from >= addDays(iso(new Date()), -92) || (c.archFrom && c.archFrom <= from));
+  if (fresh || fenoSt.busy[k] || (fenoSt.tried[k] && now - fenoSt.tried[k] < 10 * 60e3)) return;
+  fenoSt.busy[k] = true; const ce = centroidRings(l.rings);
+  fetchTemps(ce.lat, ce.lon, from).catch(e => { console.error(e); fenoSt.err = e.message; }).finally(() => { fenoSt.busy[k] = false; fenoSt.tried[k] = Date.now(); if (ui.tab === 'suelo' || ui.tab === 'lotes') render(); });
+}
+function fenoPlan(camp, l) {
+  const tipo = cultivoTipo(camp.cultivo); if (!tipo || !camp.fechaSiembra) return null;
+  const mt = tipo === 'maiz' ? 'maiz' : 'trigo', plan = PLAN_N[tipo], hoy = iso(new Date());
+  const res = fenoCalc({ tipo: mt, siembra: camp.fechaSiembra, hoy, temps: tempsFor(l), obs: camp.estadios || [], etapas: plan.map(p => p.est) });
+  const filas = plan.map((p, i) => {
+    const e = res.etapas[i]; let estado = 'futuro', dias = null;
+    if (e.pasado) estado = 'paso'; else if (e.f1 && e.f2) { if (hoy > e.f2) estado = 'paso'; else if (hoy >= e.f1) estado = 'ahora'; else { dias = daysBetween(hoy, e.f1); estado = dias <= 7 ? 'pronto' : 'futuro'; } }
+    return Object.assign({}, p, e, { estado, dias });
+  });
+  return { tipo, mt, res, filas };
+}
+function alertasMuestreo() {
+  const out = [], hoy = iso(new Date());
+  DB.campanas.filter(r => r.rinde == null && r.fechaSiembra && cultivoTipo(r.cultivo) && daysBetween(r.fechaSiembra, hoy) < 330).forEach(r => {
+    const l = lot(r.lotId); if (!l) return; const p = fenoPlan(r, l); if (p) p.filas.forEach(f => out.push(Object.assign({ camp: r, lot: l }, f)));
+  });
+  return out;
+}
+function alertBanner() {
+  const a = alertasMuestreo().filter(x => x.estado === 'ahora' || x.estado === 'pronto'); if (!a.length) return '';
+  return `<div class="warn">🧪 ${a.map(x => `<b>${esc(x.lot.nombre)}</b> (${esc(x.camp.cultivo)}): ${x.estado === 'ahora' ? 'ventana abierta' : 'en ' + x.dias + ' días'} para <b>${x.est}</b>, ${fmtDM(x.f1)} al ${fmtDM(x.f2)}`).join('<br>')}<br><span class="muted">Detalle en Suelo → Estadio y muestreo de N.</span></div>`;
+}
+const icsEsc = t => String(t).replace(/\\/g, '\\\\').replace(/[,;]/g, m => '\\' + m).replace(/\n/g, '\\n');
+function icsMuestreo(rows) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z', d8 = d => d.replace(/-/g, '');
+  const ev = rows.map(x => `BEGIN:VEVENT\r\nUID:${x.camp.id}-${x.est}@agrolotes\r\nDTSTAMP:${stamp}\r\nDTSTART;VALUE=DATE:${d8(x.f1)}\r\nDTEND;VALUE=DATE:${d8(addDays(x.f2, 1))}\r\nSUMMARY:${icsEsc('🧪 Muestrear N ' + x.est + ' · ' + x.lot.nombre)}\r\nDESCRIPTION:${icsEsc(x.q + ' Ventana estimada por tiempo térmico: confirmá mirando el cultivo.')}\r\nEND:VEVENT`);
+  return `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//AgroLotes//ES\r\n${ev.join('\r\n')}\r\nEND:VCALENDAR\r\n`;
+}
+function innTxt(m, cultivo) {
+  const r = innCalc(cultivo, m.ms, m.n, m.est); if (!r) return '';
+  let h = `<div>${r.inn >= 1 ? '✅' : '⚠️'} INN <b>${r.inn.toFixed(2)}</b> <span class="kv">· Nc crítico ${r.nc.toFixed(2)}% vs ${m.n}% medido</span></div>`;
+  if (r.inn < 1) h += `<div class="kv">Déficit de N en planta ≈ ${fK(r.def)} kg N/ha. Con 50% de eficiencia (INIA) serían unos ${fK(r.def / 0.5)} kg N de fertilizante (≈ ${fK(r.def / 0.5 / 0.46)} kg de urea): orden de magnitud, no receta.</div>`;
+  if (r.fuera === 'bajo') h += `<div class="kv">⚠️ Biomasa por debajo de ${r.c.wmin} t MS/ha, fuera del rango de la curva: tomalo con cuidado.</div>`;
+  if (r.fuera === 'alto') h += `<div class="kv">⚠️ Biomasa por encima de ${r.c.wmax} t MS/ha, fuera del rango de la curva.</div>`;
+  if (r.c.aprox) h += `<div class="kv">Cebada: se usa la curva de trigo, es una aproximación.</div>`;
+  if (r.alt) h += `<div class="kv">Curva ajustada en Uruguay en Z3.3 (Fassana et al., 2022): INN ${r.alt.inn.toFixed(2)} vs crítico ${r.alt.crit.toFixed(2).replace('.', ',')} → ${r.alt.inn < r.alt.crit ? '⚠️ probable respuesta a N' : '✅ sin respuesta esperada'}.</div>`;
+  return h;
+}
+function fenoCard(id) {
+  const open = DB.campanas.filter(r => r.lotId === id && r.rinde == null).sort((a, b) => (b.fechaSiembra || b.campania || '').localeCompare(a.fechaSiembra || a.campania || ''));
+  const cur = open.find(r => r.id === ui.sl.camp) || open[0]; if (!cur) return '';
+  const tipo = cultivoTipo(cur.cultivo), curva = nCurva(cur.cultivo); if (!tipo && !curva) return '';
+  const l = lot(id), hoy = iso(new Date());
+  let h = `<h3>🧪 Estadio y muestreo de N</h3><div class="card"><b>${esc(cur.cultivo)}</b> <span class="badge">${esc(cur.campania)}</span>`;
+  if (tipo) {
+    if (!cur.fechaSiembra) h += `<p class="muted">Cargá la fecha de siembra del cultivo para estimar los estadios.</p>`;
+    else {
+      ensureTemps(l, cur.fechaSiembra);
+      const P = fenoPlan(cur, l), temps = tempsFor(l), n = temps ? Object.keys(temps).length : 0, a = P.res.ahora;
+      const hoyTxt = !a ? 'todavía no sembrado' : a.antesEmerg ? 'antes de emerger' : P.mt === 'maiz' ? `≈ ${a.est} (${a.hojas.toFixed(1)} hojas con collar)` : `≈ ${a.haun.toFixed(1)} hojas en el tallo principal (Haun)`;
+      h += `<div class="kv">Sembrado ${fmtD(cur.fechaSiembra)} · Hoy ${hoyTxt}${P.res.anc.est ? ` · ajustado con tu observación de ${P.res.anc.est} (${fmtDM(P.res.anc.fecha)})` : ' · sin observaciones: estimación por temperatura'}</div>
+      <div class="kv">${n ? `Temperaturas reales y pronóstico (Open-Meteo); después, normales de la zona.` : `Usando temperaturas normales de la zona${fenoSt.busy[tKey(l)] ? ' (cargando datos reales…)' : ''}.`}</div>
+      <table><tr><th>Estadio</th><th>Ventana estimada</th><th>Estado</th></tr>${P.filas.map(f => `<tr><td><b>${f.est}</b>${f.opc ? ' <span class="kv">opc.</span>' : ''}</td><td>${f.pasado ? 'ya pasó' : f.f1 ? `${fmtDM(f.f1)} al ${fmtDM(f.f2)}` : '—'}</td><td>${{ ahora: '🟢 Ahora', pronto: '🟡 En ' + f.dias + ' d', futuro: f.dias != null ? 'En ' + f.dias + ' d' : '—', paso: '⚪ Pasó' }[f.estado]}</td></tr><tr><td colspan="3" class="kv" style="border-top:0">${esc(f.q)}</td></tr>`).join('')}</table>`;
+      const fut = P.filas.filter(f => f.f1 && ['futuro', 'pronto', 'ahora'].includes(f.estado)).map(f => Object.assign({ camp: cur, lot: l }, f));
+      if (fut.length) h += `<div class="row"><button class="btn s" data-act="icsMuestreo" data-id="${cur.id}">📅 Agregar al calendario (.ics)</button></div>`;
+      const obs = (cur.estadios || []).slice().sort((a, b) => a.fecha.localeCompare(b.fecha));
+      h += `<label>Registrar el estadio que viste en el lote</label><div class="g2"><select id="fe_est">${EST[P.mt].map(x => `<option ${a && x === (a.est || '') ? 'selected' : ''}>${x}</option>`).join('')}</select><input type="date" id="fe_fecha" value="${hoy}"></div>
+      <div class="row"><button class="btn" data-act="addEst" data-id="${cur.id}">Registrar y ajustar fechas</button></div>
+      ${obs.length ? `<div class="kv">Observados: ${obs.map((o, i) => `${o.est} el ${fmtDM(o.fecha)} <a data-act="delEst" data-id="${cur.id}" data-f="${o.fecha}" data-e="${o.est}" style="cursor:pointer">✕</a>`).join(' · ')}</div>` : ''}`;
+    }
+  }
+  if (curva) {
+    const ms = DB.muestrasN.filter(m => m.lotId === id && m.campId === cur.id).sort((a, b) => b.fecha.localeCompare(a.fecha));
+    h += `<h3 style="margin-top:10px">Muestras de planta · INN</h3><div class="row"><button class="btn p" data-act="addMuestra" data-id="${cur.id}">+ Muestra de planta (biomasa y %N)</button></div>
+    ${ms.length ? ms.map(m => `<div class="card click" data-act="editMuestra" data-id="${m.id}"><b>${fmtD(m.fecha)}</b>${m.est ? ' · ' + esc(m.est) : ''} · ${m.ms.toFixed(2)} t MS/ha · ${m.n}% N${innTxt(m, cur.cultivo)}${m.notas ? `<div class="kv">${esc(m.notas)}</div>` : ''}</div>`).join('') : '<p class="muted">Todavía no cargaste muestras. Cortá la planta entera de 1 m lineal o 0,25 m², secala y pesala; el laboratorio mide el %N.</p>'}`;
+  }
+  h += `<details><summary class="muted">Cómo se calcula y qué tan firme es</summary><div class="muted"><ul style="padding-left:18px">
+  <li><b>Estadios:</b> tiempo térmico desde la siembra con las temperaturas reales del lote (Open-Meteo) y el pronóstico; más allá, normales de la zona. La ventana es ±12% del tiempo térmico que falta: se achica cada vez que registrás un estadio observado.</li>
+  <li><b>Maíz:</b> base 8 °C; 57,9 °Cd por hoja hasta ~9,8 hojas y 30,9 después (dos Santos et al. 2022, maíz de EE.UU., hojas con collar). La emergencia (~80 °Cd) es un supuesto mío. Híbridos y ambientes de Uruguay pueden diferir.</li>
+  <li><b>Trigo y cebada:</b> base 0 °C; 100 °Cd por hoja; emergencia ~170 °Cd (ensayos de FAgro: 145-193). El pasaje de hojas a escala Zadoks es aproximado y varía con el ciclo del cultivar (largo o intermedio).</li>
+  <li><b>Qué muestrear:</b> en Uruguay el maíz se decide con nitrato a la siembra y a V6, y se estudia el N tardío después de V6. Trigo: nitrato ~15 ppm en Z2.2 y N hasta Z3.0 (INIA). El INN en V10 lo propongo yo porque recién ahí la biomasa supera 1 t MS/ha, rango de la curva de maíz; no encontré una recomendación local escrita.</li>
+  <li><b>Curvas (%N = a × MS^-b, MS en t/ha):</b> trigo 5,35 × MS^-0,442 entre 1,55 y 12 t/ha (Justes 1994); maíz 3,40 × MS^-0,37 (Plénet y Lemaire 2000; no encontré su rango, bajo 1 t/ha asumo constante); canola 4,48 × MS^-0,25 entre 0,88 y 6,3 t/ha, y 4,63 por debajo (Colnenne 1998). Girasol y sorgo: no pude verificar la ecuación, por eso no están.</li>
+  <li>INN = %N medido ÷ %N crítico. Menos de 1 indica deficiencia. Es un diagnóstico del momento, no una dosis.</li></ul></div></details></div>`;
+  return h;
+}
+function muestraForm(r) {
+  const camp = DB.campanas.find(x => x.id === r.campId), tipo = camp && cultivoTipo(camp.cultivo), mt = tipo === 'maiz' ? 'maiz' : tipo ? 'trigo' : null;
+  formModal(r.id ? 'Editar muestra de planta' : 'Nueva muestra de planta', `
+  <div class="g2"><div><label>Fecha</label><input type="date" name="fecha" value="${r.fecha}" required></div>
+  <div><label>Estadio</label><select name="est"><option value="">—</option>${(mt ? EST[mt] : []).map(x => `<option ${x === r.est ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
+  <div class="g2"><div><label>Materia seca aérea (g/m²)</label><input type="number" inputmode="decimal" step="any" name="msgm2" value="${r.ms != null ? +(r.ms * 100).toFixed(1) : ''}" required></div>
+  <div><label>N en planta entera (%)</label><input type="number" inputmode="decimal" step="any" name="n" value="${r.n ?? ''}" required></div></div>
+  <p class="muted">g/m² ÷ 100 = t MS/ha. Planta entera cortada a ras, secada y pesada. Si elegís un estadio, también se usa para ajustar las fechas del cultivo.</p>
+  <label>Notas</label><textarea name="notas" rows="2">${esc(r.notas || '')}</textarea>`,
+    d => {
+      const ms = +d.msgm2 / 100, n = +d.n; if (!(ms > 0) || !(n > 0)) return toast('Revisá biomasa y %N');
+      const o = { id: r.id || uid(), lotId: r.lotId, campId: r.campId, fecha: d.fecha, est: d.est || '', ms, n, notas: (d.notas || '').trim() };
+      const i = DB.muestrasN.findIndex(x => x.id === o.id); if (i >= 0) DB.muestrasN[i] = o; else DB.muestrasN.push(o);
+      if (o.est && camp) { camp.estadios = (camp.estadios || []).filter(x => x.fecha !== o.fecha); camp.estadios.push({ fecha: o.fecha, est: o.est }); }
+      save(); closeModal(); render(); toast('Muestra guardada');
+    }, r.id ? `<div class="row"><button type="button" class="btn d" data-act="delMuestra" data-id="${r.id}">🗑️ Borrar muestra</button></div>` : '');
 }
 function sueloForm(r) {
   r = r || { lotId: ui.sl.lotId || DB.lotes[0].id, fecha: iso(new Date()), prof: '0-20' };
@@ -1302,12 +1495,12 @@ function rMas(c) {
   <h3>Cómo se instala</h3><p class="muted">En iPhone: abrí la página en Safari → Compartir → <b>Agregar a pantalla de inicio</b>. Así se abre como una app y el navegador la cuida mejor.</p>
   <h3>Fuentes de datos</h3><p class="muted">Imágenes: Sentinel-2 L2A (Copernicus/ESA) vía Earth Search (AWS), gratis y sin cuenta, ~10 m, cada ~5 días. Mapa base: Esri World Imagery. Lluvia estimada y pronóstico: Open-Meteo. Superficie calculada sobre el polígono (puede diferir un poco de la que mide el dron).</p>
   <h3>Zona de riesgo</h3><div class="row"><button class="btn d" data-act="wipe">Borrar todos los datos</button></div>
-  <p class="muted">${DB.lotes.length} lotes · ${DB.campanas.length} registros de campaña · ${DB.lluvias.length} lluvias · ${DB.suelos.length} análisis de suelo · ${DB.fertil.length} fertilizaciones.</p>`;
+  <p class="muted">${DB.lotes.length} lotes · ${DB.campanas.length} registros de campaña · ${DB.lluvias.length} lluvias · ${DB.suelos.length} análisis de suelo · ${DB.fertil.length} fertilizaciones · ${DB.muestrasN.length} muestras de planta.</p>`;
 }
 function backup() { DB.meta.lastBackup = iso(new Date()); save(); downloadFile(`agrolotes-respaldo-${DB.meta.lastBackup}.json`, JSON.stringify({ app: 'agrolotes', v: 1, ...DB }), 'application/json'); toast('Respaldo descargado: guardalo en Archivos'); render(); }
 function restoreBackup(j) {
   if (!confirm(`Restaurar respaldo con ${j.lotes.length} lotes y ${(j.campanas || []).length} registros? Reemplaza lo que hay ahora${syncOn() ? ' (y también en tus otros aparatos al sincronizar)' : ''}.`)) return;
-  DB = Object.assign({ lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], coef: null, meta: {} }, j); delete DB.app; delete DB.v; ensureDB(); { const n = Date.now(), d = DB.meta.del || {}; SYNC_COLS.forEach(c => DB[c].forEach(x => { x._u = n; delete d[x.id]; })); DB.meta.del = d; DB.meta.coefU = n; } save(); ui.lotId = null; clearOverlay(); drawLots(); fitLots(); render(); toast('Respaldo restaurado');
+  DB = Object.assign({ lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], muestrasN: [], coef: null, meta: {} }, j); delete DB.app; delete DB.v; ensureDB(); { const n = Date.now(), d = DB.meta.del || {}; SYNC_COLS.forEach(c => DB[c].forEach(x => { x._u = n; delete d[x.id]; })); DB.meta.del = d; DB.meta.coefU = n; } save(); ui.lotId = null; clearOverlay(); drawLots(); fitLots(); render(); toast('Respaldo restaurado');
 }
 const csvEsc = v => { v = v == null ? '' : String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
 function csv(rows) { return '\ufeff' + rows.map(r => r.map(csvEsc).join(';')).join('\r\n'); }
@@ -1347,6 +1540,12 @@ const ACT = {
   satRel(el) { ui.sat.rel = el.dataset.r === '1'; showOverlay(); render(); },
   curve: buildCurve,
   addCamp() { campForm(); }, addCampSl() { campForm({ lotId: ui.sl.lotId }); },
+  addEst(el) { const c = DB.campanas.find(x => x.id === el.dataset.id), est = $('#fe_est').value, fecha = $('#fe_fecha').value; if (!c || !est || !fecha) return toast('Elegí estadio y fecha'); c.estadios = (c.estadios || []).filter(x => x.fecha !== fecha); c.estadios.push({ fecha, est }); save(); render(); toast('Fechas ajustadas con ' + est); },
+  delEst(el) { const c = DB.campanas.find(x => x.id === el.dataset.id); if (c) { c.estadios = (c.estadios || []).filter(x => !(x.fecha === el.dataset.f && x.est === el.dataset.e)); save(); render(); } },
+  icsMuestreo(el) { const c = DB.campanas.find(x => x.id === el.dataset.id), l = c && lot(c.lotId), P = c && fenoPlan(c, l); if (!P) return; const rows = P.filas.filter(f => f.f1 && ['futuro', 'pronto', 'ahora'].includes(f.estado)).map(f => Object.assign({ camp: c, lot: l }, f)); downloadFile(`muestreo-${(l.nombre || 'lote').replace(/[^\wáéíóúñ-]+/gi, '-')}.ics`, icsMuestreo(rows), 'text/calendar'); toast('Calendario descargado: abrilo para agregarlo'); },
+  addMuestra(el) { const c = DB.campanas.find(x => x.id === el.dataset.id); if (c) muestraForm({ lotId: c.lotId, campId: c.id, fecha: iso(new Date()), est: '' }); },
+  editMuestra(el) { const m = DB.muestrasN.find(x => x.id === el.dataset.id); if (m) muestraForm(m); },
+  delMuestra(el) { if (confirm('¿Borrar esta muestra?')) { DB.muestrasN = DB.muestrasN.filter(x => x.id !== el.dataset.id); save(); closeModal(); render(); } },
   useObj(el) { const r = DB.campanas.find(x => x.id === el.dataset.id); if (r) { r.rindeObj = +el.dataset.v; save(); render(); } }, editCamp(el) { campForm(DB.campanas.find(x => x.id === el.dataset.id)); },
   delCamp(el) { if (confirm('¿Borrar este registro?')) { DB.campanas = DB.campanas.filter(x => x.id !== el.dataset.id); save(); closeModal(); render(); } },
   rainLoad: loadRain, addRain: rainForm,
@@ -1359,7 +1558,7 @@ const ACT = {
   backup, restore() { const f = $('#file'); f.value = ''; f.click(); },
   csvCamp() { downloadFile('campanas.csv', csv([['Lote', 'Campaña', 'Cultivo', 'Variedad', 'Siembra', 'Cosecha', 'Rinde kg/ha', 'Humedad %', 'ha', 'Observaciones'], ...DB.campanas.map(r => [lotName(r.lotId), r.campania, r.cultivo, r.variedad, r.fechaSiembra, r.fechaCosecha, r.rinde == null ? '' : String(r.rinde).replace('.', ','), r.humedad == null ? '' : String(r.humedad).replace('.', ','), lot(r.lotId) ? lotHa(lot(r.lotId)).toFixed(2).replace('.', ',') : '', r.notas])]), 'text/csv'); },
   csvRain() { downloadFile('lluvias.csv', csv([['Fecha', 'Lote', 'mm', 'Nota'], ...DB.lluvias.slice().sort((a, b) => a.fecha.localeCompare(b.fecha)).map(x => [x.fecha, lotName(x.lotId), String(x.mm).replace('.', ','), x.notas])]), 'text/csv'); },
-  wipe() { if (confirm('¿Borrar TODO? No se puede deshacer.' + (syncOn() ? ' Con la sincronización activa también se borra en tus otros aparatos.' : '') + ' Hacé un respaldo antes.') && confirm('Segunda confirmación: borrar todos los datos.')) { DB = { lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], coef: null, meta: {} }; NDVI = {}; save(); saveN(); ui.lotId = null; clearOverlay(); drawLots(); render(); } }
+  wipe() { if (confirm('¿Borrar TODO? No se puede deshacer.' + (syncOn() ? ' Con la sincronización activa también se borra en tus otros aparatos.' : '') + ' Hacé un respaldo antes.') && confirm('Segunda confirmación: borrar todos los datos.')) { DB = { lotes: [], campanas: [], lluvias: [], suelos: [], fertil: [], muestrasN: [], coef: null, meta: {} }; NDVI = {}; save(); saveN(); ui.lotId = null; clearOverlay(); drawLots(); render(); } }
 };
 Object.assign(ACT, {
   histRun, histShow: showHist, histCancel() { ui.sat.cancel = true; toast('Cancelando…'); },
@@ -1430,6 +1629,8 @@ $('#file').addEventListener('change', e => { if (e.target.files.length) importFi
 /* ---------- arranque ---------- */
 drawLots(); if (DB.lotes.length) fitLots(); render(); applySheet();
 if (syncOn()) doSync();
+DB.campanas.filter(r => r.rinde == null && r.fechaSiembra && cultivoTipo(r.cultivo)).forEach(r => ensureTemps(lot(r.lotId), r.fechaSiembra));
+setTimeout(() => { const a = alertasMuestreo().filter(x => x.estado === 'ahora'); if (a.length) toast('🧪 Ventana de muestreo abierta: ' + a.slice(0, 2).map(x => `${x.lot.nombre} ${x.est}`).join(', '), 6000); }, 1500);
 </script>
 </body>
 </html>
